@@ -138,6 +138,12 @@ INTERVALO_VU_MS = 33
 # subilo para que sea más brusca/inmediata.
 CAIDA_DB_POR_SEG = 70
 
+# Cuánto se queda quieta la línea blanca de pico del medidor antes de
+# empezar a bajar (segundos). Antes era 0,8 s; ahora dura mucho más para
+# que se vea de un vistazo cuál fue el nivel más alto reciente (por
+# ejemplo, si en algún momento llegó a 0 dB). Subilo o bajalo a gusto.
+DURACION_PICO_SEG = 12.0
+
 # Ajuste manual (en dB) para el nivel RECONSTRUIDO que se muestra
 # mientras una fuente está MUTEADA (ver 'elif muted' en
 # actualizar_vu_meters_ui, más abajo). Ese nivel se arma multiplicando
@@ -217,7 +223,7 @@ ETIQUETAS_MONITOREO = {
 }
 
 COLORES_MONITOREO = {
-    "OBS_MONITORING_TYPE_NONE": "#394151",
+    "OBS_MONITORING_TYPE_NONE": "#2a303c",
     "OBS_MONITORING_TYPE_MONITOR_ONLY": "#4dabf7",
     "OBS_MONITORING_TYPE_MONITOR_AND_OUTPUT": "#2fd693",
 }
@@ -247,7 +253,7 @@ LADO_MAXIMO_RENDER_PLACA = 1600      # tope del lienzo interno, por costo
 COLOR_PLACA_MARCO_ARRIBA = "#d4dcea"     # brillo del marco metálico
 COLOR_PLACA_MARCO_ABAJO = "#69778f"
 COLOR_PLACA_FOSO = "#04060a"             # ranura negra entre marco y cara
-COLOR_PLACA_CARA_ARRIBA = "#2e3646"      # cara del pad, arriba
+COLOR_PLACA_CARA_ARRIBA = "#1b1f29"      # cara del pad, arriba
 COLOR_PLACA_CARA_ABAJO = "#161b25"       # cara del pad, abajo
 LIMITE_CACHE_PLACAS = 120
 
@@ -345,9 +351,9 @@ SALTO_MINIMO_REDIBUJO_PX = 32
 
 
 # Tema "Moderna" (estilo OBS): grises oscuros con acento azul.
-MOD_FONDO = "#2b3442"
-MOD_TARJETA = "#2b3442"
-MOD_CABECERA = "#2b3442"
+MOD_FONDO = "#14181f"
+MOD_TARJETA = "#1c222b"
+MOD_CABECERA = "#191e26"
 MOD_TEXTO = "#ededed"
 MOD_APAGADO = "#8a8a8a"
 MOD_MARCA_DB = "#7a7a7a"

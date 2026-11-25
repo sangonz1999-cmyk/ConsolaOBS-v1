@@ -11,6 +11,7 @@ from consola_obs import utilidades as mod_utilidades
 from consola_obs.obs import cliente as mod_obs_cliente
 from consola_obs.ui import tarjeta_fuente as mod_ui_tarjeta
 from consola_obs.ui import soundboard as mod_ui_soundboard
+from consola_obs.ui import pintura as mod_ui_pintura
 from consola_obs.ui import musica as mod_ui_musica
 from consola_obs.ui import medidores as mod_ui_medidores
 from consola_obs.ui import cabecera as mod_ui_cabecera
@@ -657,29 +658,20 @@ def construir_cuerpo():
 
     E.marco_fuentes = tk.Frame(E.cuerpo, bg=E.color_fondo_panel())
 
-    barra_titulo_fuentes = tk.Frame(E.marco_fuentes, bg=E.color_barra_titulo(), height=40)
+    # Barras de título con degradado, filo de luz y línea de acento
+    # (ui/pintura.BarraTitulo): el texto es del propio canvas.
+    barra_titulo_fuentes = mod_ui_pintura.BarraTitulo(
+        E.marco_fuentes, "FUENTES DE AUDIO", icono="☰",
+        al_icono=mod_ui_tarjeta._abrir_menu_orden_fuentes)
     barra_titulo_fuentes.pack(fill="x")
-    barra_titulo_fuentes.pack_propagate(False)
-
-    _acento_barra = C.MOD_ACENTO if E.es_moderna() else "#2fd693"
-    _acento_linea = C.MOD_ACENTO_OSCURO if E.es_moderna() else "#17b8b0"
-    tk.Frame(barra_titulo_fuentes, bg=_acento_barra, width=4).pack(side="left", fill="y")
-    tk.Frame(barra_titulo_fuentes, bg=_acento_linea, height=2).pack(side="bottom", fill="x")
-
-    boton_orden_fuentes = tk.Label(
-        barra_titulo_fuentes, text="☰",
-        bg=E.color_barra_titulo(), fg="white", font=(E.FUENTE_UI, 11, "bold"), cursor="hand2"
-    )
-    boton_orden_fuentes.pack(side="left", padx=(12, 0))
-    boton_orden_fuentes.bind("<ButtonPress-1>", mod_ui_tarjeta._abrir_menu_orden_fuentes)
-    titulo_fuentes = tk.Label(
-        barra_titulo_fuentes, text="FUENTES DE AUDIO   ·   arrastrá para mover el panel",
-        bg=E.color_barra_titulo(), fg="white", font=(E.FUENTE_UI, 11, "bold"), cursor="fleur"
-    )
-    titulo_fuentes.pack(side="left", padx=(4, 12))
-    titulo_fuentes.bind("<ButtonPress-1>", lambda e: _iniciar_arrastre_panel("fuentes"))
-    titulo_fuentes.bind("<ButtonRelease-1>", lambda e: _soltar_panel("fuentes", e))
-    E.titulo_fuentes = titulo_fuentes
+    # Arrastrar el título mueve el panel; arrastrar desde el ☰ abre el menú
+    # de orden (no mueve nada).
+    barra_titulo_fuentes.bind(
+        "<ButtonPress-1>",
+        lambda e, b=barra_titulo_fuentes: None if b.sobre_icono() else _iniciar_arrastre_panel("fuentes"), "+")
+    barra_titulo_fuentes.bind(
+        "<ButtonRelease-1>", lambda e: _soltar_panel("fuentes", e), "+")
+    E.titulo_fuentes = barra_titulo_fuentes.titulo
 
     E.marco_canvas = tk.Frame(E.marco_fuentes, bg=E.color_fondo_panel())
     E.marco_canvas.pack(fill="both", expand=True)
@@ -729,20 +721,10 @@ def construir_cuerpo():
 
     E.marco_derecho = tk.Frame(E.cuerpo, bg=E.color_fondo_panel())
 
-    E.barra_soundboard = tk.Frame(E.marco_derecho, bg=E.color_barra_titulo(), height=40)
+    E.barra_soundboard = mod_ui_pintura.BarraTitulo(E.marco_derecho, "EFECTOS DE SONIDO", icono="☰")
     E.barra_soundboard.pack(fill="x")
-    E.barra_soundboard.pack_propagate(False)
-
-    tk.Frame(E.barra_soundboard, bg=_acento_linea, width=4).pack(side="left", fill="y")
-    tk.Frame(E.barra_soundboard, bg=_acento_barra, height=2).pack(side="bottom", fill="x")
-
-    titulo_soundboard = tk.Label(
-        E.barra_soundboard, text="☰  Efectos De Sonido",
-        bg=E.color_barra_titulo(), fg="white", font=(E.FUENTE_UI, 11, "bold"), cursor="fleur"
-    )
-    titulo_soundboard.pack(side="left", padx=12)
-    titulo_soundboard.bind("<ButtonPress-1>", lambda e: _iniciar_arrastre_panel("soundboard"))
-    titulo_soundboard.bind("<ButtonRelease-1>", lambda e: _soltar_panel("soundboard", e))
+    E.barra_soundboard.bind("<ButtonPress-1>", lambda e: _iniciar_arrastre_panel("soundboard"), "+")
+    E.barra_soundboard.bind("<ButtonRelease-1>", lambda e: _soltar_panel("soundboard", e), "+")
 
     # Tapa del título: mismas 4 fases que los pads (foto fija hasta soltar).
     E.tapa_titulo = tk.Label(E.barra_soundboard, bg=E.color_barra_titulo(), bd=0, highlightthickness=0)

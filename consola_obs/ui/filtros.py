@@ -130,8 +130,8 @@ def _abrir_selector_nuevo_filtro(nombre_fuente, al_crear=None):
         tk.Radiobutton(
             marco_lista_tipos, text=f"{icono}  {nombre_amigable}", value=kind,
             variable=var_tipo_elegido, bg="#10141b", fg="white",
-            activebackground="#1c2331", activeforeground="white",
-            selectcolor="#1a202b", font=(E.FUENTE_UI, 10), anchor="w",
+            activebackground="#10141c", activeforeground="white",
+            selectcolor="#0f1319", font=(E.FUENTE_UI, 10), anchor="w",
             justify="left", indicatoron=True, padx=6, pady=5
         ).pack(fill="x")
 
@@ -142,7 +142,7 @@ def _abrir_selector_nuevo_filtro(nombre_fuente, al_crear=None):
     ).pack(anchor="w")
     var_nombre_filtro = tk.StringVar(value=nombre_por_kind[primer_kind])
     entrada_nombre_filtro = tk.Entry(
-        marco_nombre, textvariable=var_nombre_filtro, bg="#1a202b", fg="white",
+        marco_nombre, textvariable=var_nombre_filtro, bg="#0f1319", fg="white",
         insertbackground="white", relief="flat", font=(E.FUENTE_UI, 9)
     )
     entrada_nombre_filtro.pack(fill="x", ipady=3)
@@ -201,7 +201,7 @@ def _abrir_selector_nuevo_filtro(nombre_fuente, al_crear=None):
 
     tk.Button(
         marco_botones, text="Cancelar", command=selector.destroy,
-        bg="#323b4c", fg="white", relief="flat", font=(E.FUENTE_UI, 9)
+        bg="#252c38", fg="white", relief="flat", font=(E.FUENTE_UI, 9)
     ).pack(side="right", padx=(6, 0))
 
     tk.Button(
@@ -282,7 +282,7 @@ def abrir_filtros(nombre):
             tipo_filtro = mod_obs_eventos._valor(filtro, "filter_kind", "filterKind")
             habilitado = mod_obs_eventos._valor(filtro, "filter_enabled", "filterEnabled")
 
-            fila = tk.Frame(marco_lista, bg="#1a202b", highlightbackground="#0e1219", highlightthickness=1)
+            fila = tk.Frame(marco_lista, bg="#0f1319", highlightbackground="#0e1219", highlightthickness=1)
             fila.pack(fill="x", pady=3)
 
             var_habilitado = tk.BooleanVar(value=bool(habilitado))
@@ -297,18 +297,18 @@ def abrir_filtros(nombre):
 
             tk.Checkbutton(
                 fila, variable=var_habilitado, command=_alternar_filtro,
-                bg="#1a202b", activebackground="#222a38", selectcolor="#131825",
+                bg="#0f1319", activebackground="#141820", selectcolor="#131825",
                 fg="white", activeforeground="white"
             ).pack(side="left", padx=4)
 
             tk.Label(
-                fila, text=f"{nombre_filtro}\n{tipo_filtro}", bg="#1a202b", fg="white",
+                fila, text=f"{nombre_filtro}\n{tipo_filtro}", bg="#0f1319", fg="white",
                 font=(E.FUENTE_UI, 9), justify="left", anchor="w"
             ).pack(side="left", padx=4, pady=4, fill="x", expand=True)
 
             tk.Button(
                 fila, text="Ajustes", command=lambda nf=nombre_filtro: _abrir_editor_ajustes_filtro(nombre, nf),
-                bg="#3d4d66", fg="white", relief="flat", font=(E.FUENTE_UI, 8)
+                bg="#2d394b", fg="white", relief="flat", font=(E.FUENTE_UI, 8)
             ).pack(side="right", padx=4)
 
             def _eliminar_filtro(nf=nombre_filtro):
@@ -350,7 +350,7 @@ def abrir_filtros(nombre):
 
     tk.Button(
         marco_botones_inferior, text="↻ Actualizar", command=refrescar,
-        bg="#323b4c", fg="white", relief="flat", font=(E.FUENTE_UI, 9)
+        bg="#252c38", fg="white", relief="flat", font=(E.FUENTE_UI, 9)
     ).pack(side="left")
 
     refrescar()
@@ -545,7 +545,7 @@ def _abrir_editor_ajustes_filtro(nombre_fuente, nombre_filtro):
         control_slider = tk.Scale(
             fila, from_=minimo, to=maximo, resolution=paso,
             orient="horizontal", showvalue=False, variable=var_num, command=_al_mover,
-            bg=E.color_acento(), fg="white", troughcolor="#293244",
+            bg=E.color_acento(), fg="white", troughcolor="#181d27",
             highlightthickness=0, activebackground=E.color_acento_claro(), sliderrelief="flat",
             sliderlength=18, width=12
         )
@@ -616,9 +616,9 @@ def _abrir_editor_ajustes_filtro(nombre_fuente, nombre_filtro):
 
         var_txt = tk.StringVar(value=valor_inicial or "")
         entrada = tk.Entry(
-            marco_campo, textvariable=var_txt, bg="#1a202b", fg="white",
+            marco_campo, textvariable=var_txt, bg="#0f1319", fg="white",
             insertbackground="white", relief="flat", font=(E.FUENTE_UI, 9), state="readonly",
-            readonlybackground="#1a202b"
+            readonlybackground="#0f1319"
         )
         entrada.pack(side="left", fill="x", expand=True, ipady=3)
 
@@ -632,7 +632,7 @@ def _abrir_editor_ajustes_filtro(nombre_fuente, nombre_filtro):
 
         tk.Button(
             marco_campo, text="Examinar…", command=_examinar,
-            bg="#3d4d66", fg="white", relief="flat", font=(E.FUENTE_UI, 8)
+            bg="#2d394b", fg="white", relief="flat", font=(E.FUENTE_UI, 8)
         ).pack(side="right", padx=(6, 0))
 
         controles[clave] = var_txt.get
@@ -705,7 +705,7 @@ def _abrir_editor_ajustes_filtro(nombre_fuente, nombre_filtro):
                 tk.Checkbutton(
                     marco_campos, text=clave, variable=var_bool, command=aplicar,
                     bg="#10141b", fg="white", activebackground="#10141b", activeforeground="white",
-                    selectcolor="#1a202b", font=(E.FUENTE_UI, 9), anchor="w"
+                    selectcolor="#0f1319", font=(E.FUENTE_UI, 9), anchor="w"
                 ).pack(fill="x", pady=4)
                 controles[clave] = var_bool.get
                 valores_conocidos[clave] = valor
@@ -721,7 +721,7 @@ def _abrir_editor_ajustes_filtro(nombre_fuente, nombre_filtro):
                 tk.Label(fila, text=clave, bg="#10141b", fg="#8e9ab3", font=(E.FUENTE_UI, 9)).pack(anchor="w")
                 var_txt = tk.StringVar(value=valor)
                 entrada = tk.Entry(
-                    fila, textvariable=var_txt, bg="#1a202b", fg="white",
+                    fila, textvariable=var_txt, bg="#0f1319", fg="white",
                     insertbackground="white", relief="flat", font=(E.FUENTE_UI, 9)
                 )
                 entrada.pack(fill="x", ipady=3)

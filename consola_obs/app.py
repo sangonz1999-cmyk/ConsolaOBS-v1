@@ -25,6 +25,7 @@ from consola_obs.ui import tarjeta_fuente as mod_ui_tarjeta
 from consola_obs.ui import soundboard as mod_ui_soundboard
 from consola_obs.ui import ventana as mod_ui_ventana
 from consola_obs.ui import cabecera as mod_ui_cabecera
+from consola_obs.ui import pintura as mod_ui_pintura
 from consola_obs.ui import ajustes_audio as mod_ui_ajustes_audio
 from consola_obs.compat import HAY_PILLOW
 
@@ -175,6 +176,9 @@ def main():
     E.mostrar_ocultas = E.config_interfaz_previa.get("mostrar_ocultas", True)
     if not isinstance(E.mostrar_ocultas, bool):
         E.mostrar_ocultas = True
+    E.mostrar_inactivas = E.config_interfaz_previa.get("mostrar_inactivas", True)
+    if not isinstance(E.mostrar_inactivas, bool):
+        E.mostrar_inactivas = True
     _ocultas_guardadas = E.config_interfaz_previa.get("fuentes_ocultas", [])
     if isinstance(_ocultas_guardadas, list):
         E.fuentes_ocultas = set(n for n in _ocultas_guardadas if isinstance(n, str))
@@ -312,27 +316,37 @@ def main():
     for E._orientacion in ("Vertical", "Horizontal"):
         E._estilo_scrollbar.configure(
             f"Discreta.{E._orientacion}.TScrollbar",
-            background="#394151", troughcolor="#10161f", bordercolor="#10161f",
-            arrowcolor="#394151", relief="flat", arrowsize=10,
+            background="#2a303c", troughcolor="#10161f", bordercolor="#10161f",
+            arrowcolor="#2a303c", relief="flat", arrowsize=10,
         )
         E._estilo_scrollbar.map(
             f"Discreta.{E._orientacion}.TScrollbar",
-            background=[("active", "#3f4a5e")]
+            background=[("active", "#2f3746")]
         )
+        # Sin botones de flecha: en este estilo se veían como cuadraditos
+        # sueltos en los extremos de la barra. Queda sólo la pista y la
+        # barra que se arrastra (como en OBS).
+        _eje = "Vertical" if E._orientacion == "Vertical" else "Horizontal"
+        E._estilo_scrollbar.layout(
+            f"Discreta.{E._orientacion}.TScrollbar",
+            [(f"{_eje}.Scrollbar.trough", {
+                "sticky": "ns" if _eje == "Vertical" else "ew",
+                "children": [(f"{_eje}.Scrollbar.thumb", {"expand": "1", "sticky": "nswe"})],
+            })])
 
     E._estilo_scrollbar.configure(
         "Discreta.TCombobox",
-        fieldbackground="#283040", background="#283040", foreground="white",
-        arrowcolor="#566070", bordercolor="#394151", lightcolor="#283040",
-        darkcolor="#283040", relief="flat", padding=4,
+        fieldbackground="#171c25", background="#171c25", foreground="white",
+        arrowcolor="#566070", bordercolor="#2a303c", lightcolor="#171c25",
+        darkcolor="#171c25", relief="flat", padding=4,
     )
     E._estilo_scrollbar.map(
         "Discreta.TCombobox",
-        fieldbackground=[("readonly", "#283040")],
+        fieldbackground=[("readonly", "#171c25")],
         foreground=[("readonly", "white")],
         bordercolor=[("focus", "#566070")],
     )
-    E.ventana.option_add("*TCombobox*Listbox.background", "#202633")
+    E.ventana.option_add("*TCombobox*Listbox.background", "#13161e")
     E.ventana.option_add("*TCombobox*Listbox.foreground", "white")
     E.ventana.option_add("*TCombobox*Listbox.selectBackground", "#566070")
     E.ventana.option_add("*TCombobox*Listbox.font", (E.FUENTE_UI, 9))
@@ -403,75 +417,53 @@ def main():
     C.COLOR_CABECERA_ARRIBA = E.color_cabecera_arriba()
     C.COLOR_CABECERA_ABAJO = E.color_cabecera_abajo()
 
+    # La cabecera es un único Canvas: el fondo (degradado, resplandor,
+    # línea de acento) y el logo son imágenes hechas con Pillow, y el
+    # título va encima como texto del canvas (ver ui/pintura.py). Antes
+    # eran etiquetas con fondo liso, que no permitían degradados.
     E.cabecera_fondo = tk.Canvas(E.ventana, height=C.ALTO_CABECERA, bg=C.COLOR_CABECERA_ARRIBA, highlightthickness=0)
     E.cabecera_fondo.pack(fill="x")
-
-    E.cabecera = tk.Frame(E.cabecera_fondo, bg=C.COLOR_CABECERA_ARRIBA)
-
+    E.cabecera = E.cabecera_fondo
     E._imagen_logo_cabecera = {"foto": None}
-
     E._trabajo_redibujado_cabecera = {"id": None}
-
-
-    E._ventana_cabecera_id = E.cabecera_fondo.create_window(0, 0, window=E.cabecera, anchor="nw")
-    E.cabecera_fondo.bind("<Configure>", mod_ui_cabecera._redibujar_cabecera)
-
-
-    E.marco_icono_cabecera = tk.Canvas(E.cabecera, width=48, height=48, bg=C.COLOR_CABECERA_ARRIBA, highlightthickness=0)
-    E.marco_icono_cabecera.pack(side="left", padx=(20, 12), pady=16)
-
+    E._id_fondo_cabecera = E.cabecera_fondo.create_image(0, 0, anchor="nw")
+    E._id_logo_cabecera = E.cabecera_fondo.create_image(12, 8, anchor="nw")
+    E.marco_icono_cabecera = None
+    E.marco_titulos_cabecera = None
     E._ruta_logo_cabecera = os.path.join(R.CARPETA_ICONOS, "logo_cabecera.png")
+
+    E.titulo = mod_ui_pintura.texto_con_sombra(
+        E.cabecera_fondo, 84, 31, "CONSOLA OBS", (E.FUENTE_TITULO, 19, "bold"))
+    E.subtitulo = mod_ui_pintura.TextoEnCanvas(E.cabecera_fondo, E.cabecera_fondo.create_text(
+        85, 56, text="Panel de control de audio para OBS Studio", fill="#8fa0bd",
+        font=(E.FUENTE_UI, 9), anchor="w"))
     mod_ui_cabecera.repintar_logo_cabecera()
 
-    E.marco_titulos_cabecera = tk.Frame(E.cabecera, bg=C.COLOR_CABECERA_ARRIBA)
-    E.marco_titulos_cabecera.pack(side="left", pady=10)
-
-    E.titulo = tk.Label(
-        E.marco_titulos_cabecera, text="CONSOLA OBS", bg=C.COLOR_CABECERA_ARRIBA, fg="white",
-        font=(E.FUENTE_TITULO, 19, "bold"), anchor="w"
-    )
-    E.titulo.pack(anchor="w")
-
-    E.subtitulo = tk.Label(
-        E.marco_titulos_cabecera, text="Panel de control de audio para OBS Studio",
-        bg=C.COLOR_CABECERA_ARRIBA, fg="#828da6", font=(E.FUENTE_UI, 9), anchor="w"
-    )
-    E.subtitulo.pack(anchor="w")
-
-    E.marco_engranaje = tk.Canvas(E.cabecera, width=52, height=52, bg=C.COLOR_CABECERA_ARRIBA, highlightthickness=0, cursor="hand2")
-    E.marco_engranaje.pack(side="right", padx=(0, 18), pady=14)
+    E.marco_engranaje = tk.Canvas(E.cabecera_fondo, width=46, height=46, bg=C.COLOR_CABECERA_ARRIBA,
+                                  highlightthickness=0, cursor="hand2")
+    E._id_engranaje = E.cabecera_fondo.create_window(0, 17, window=E.marco_engranaje, anchor="nw")
     E._imagen_engranaje = {"foto": None}
-
-
     E._cache_engranajes = {}
-
-
     E._estado_engranaje = {"hover": False, "abierto": False}
-
-
-    E.marco_engranaje.bind("<Configure>", mod_ui_cabecera._redibujar_icono_engranaje)
     E.marco_engranaje.bind("<Button-1>", lambda e: mod_ui_cabecera._alternar_menu_ajustes(e))
-
-
     E.marco_engranaje.bind("<Enter>", mod_ui_cabecera._hover_engranaje_dentro)
     E.marco_engranaje.bind("<Leave>", mod_ui_cabecera._hover_engranaje_fuera)
     E.boton_engranaje = E.marco_engranaje
 
-    E.estado_chip = tk.Frame(E.cabecera, bg="#141a26", highlightbackground="#3d4657", highlightthickness=1)
-    E.estado_chip.pack(side="right", padx=20, pady=20)
-
-    E.estado = tk.Label(
-        E.estado_chip, text="● DESCONECTADO", bg="#141a26", fg="#ff5d6c",
-        font=(E.FUENTE_UI, 10, "bold"), padx=14, pady=6, cursor="hand2"
-    )
-    E.estado.pack()
+    # Chip de conexión: pastilla con LED (ver pintura.ChipEstado). El
+    # código de conexión le sigue hablando como a una etiqueta (E.estado)
+    # y a un marco (E.estado_chip).
+    E.estado_chip = mod_ui_pintura.ChipEstado(E.cabecera_fondo)
+    E._id_chip_estado = E.cabecera_fondo.create_window(0, 20, window=E.estado_chip, anchor="nw")
+    E.estado = mod_ui_pintura.ProxyEstado(E.estado_chip)
+    E.estado.config(text="● DESCONECTADO", fg="#ff5d6c")
+    E.cabecera_fondo.bind("<Configure>", mod_ui_cabecera._redibujar_cabecera)
 
     # El cartel de estado es un botón: con un clic reconecta usando el
     # host/puerto/contraseña de la última conexión exitosa (ver
     # cliente._reconectar_con_lo_guardado). Estando conectado no hace
     # nada, porque cortar la conexión sigue siendo el botón explícito de
     # Ajustes.
-    E.estado.bind("<Button-1>", lambda e: mod_obs_cliente._reconectar_con_lo_guardado())
     E.estado_chip.bind("<Button-1>", lambda e: mod_obs_cliente._reconectar_con_lo_guardado())
 
 
@@ -488,8 +480,8 @@ def main():
     # al mover la ventana.
     C.ANCHO_MENU_AJUSTES = 340
     C.COLOR_MENU_FONDO = "#121722"
-    C.COLOR_MENU_BORDE = "#2b3548"
-    C.COLOR_MENU_CAMPO = "#1b2230"
+    C.COLOR_MENU_BORDE = "#202735"
+    C.COLOR_MENU_CAMPO = "#10141c"
     C.COLOR_MENU_TITULO = "#6f7d99"
     C.COLOR_MENU_TEXTO = "#c3cee5"
 
@@ -515,8 +507,8 @@ def main():
 
     E.lista_pestanas_ajustes = tk.Listbox(
         E.marco_ajustes, bg="#0e1219", fg=C.COLOR_MENU_TEXTO,
-        selectbackground="#2f3a4d", selectforeground="white",
-        relief="flat", highlightthickness=1, highlightbackground="#2b3548",
+        selectbackground="#232b39", selectforeground="white",
+        relief="flat", highlightthickness=1, highlightbackground="#202735",
         font=(E.FUENTE_UI, 10), exportselection=False, width=18,
     )
     for _nombre_pestana in mod_ui_cabecera.PESTANAS_AJUSTES:
@@ -661,15 +653,15 @@ def main():
     E._fila_red = tk.Frame(E.barra, bg=C.COLOR_MENU_FONDO)
     E._fila_red.pack(fill="x", padx=16, pady=(6, 0))
     E.boton_ip_local = tk.Button(
-        E._fila_red, text="📋 COPIAR MI IP", bg="#242d3d", fg=C.COLOR_MENU_TEXTO,
-        activebackground="#2f3a4d", activeforeground="white",
+        E._fila_red, text="📋 COPIAR MI IP", bg="#151a23", fg=C.COLOR_MENU_TEXTO,
+        activebackground="#232b39", activeforeground="white",
         relief="flat", bd=0, pady=5, font=(E.FUENTE_UI, 8, "bold"), cursor="hand2",
         command=mod_obs_cliente.copiar_ip_local
     )
     E.boton_ip_local.pack(side="left", fill="x", expand=True, padx=(0, 4))
     E.boton_firewall = tk.Button(
-        E._fila_red, text="🛡 FIREWALL", bg="#242d3d", fg=C.COLOR_MENU_TEXTO,
-        activebackground="#2f3a4d", activeforeground="white",
+        E._fila_red, text="🛡 FIREWALL", bg="#151a23", fg=C.COLOR_MENU_TEXTO,
+        activebackground="#232b39", activeforeground="white",
         relief="flat", bd=0, pady=5, font=(E.FUENTE_UI, 8, "bold"), cursor="hand2",
         command=mod_obs_cliente.abrir_firewall_ahora
     )
@@ -687,8 +679,8 @@ def main():
     E.boton_conectar.pack(side="left", fill="x", expand=True)
 
     E.boton_actualizar = tk.Button(
-        E.barra, text="ACTUALIZAR FUENTES", bg="#242d3d", fg=C.COLOR_MENU_TEXTO,
-        activebackground="#2f3a4d", activeforeground="white",
+        E.barra, text="ACTUALIZAR FUENTES", bg="#151a23", fg=C.COLOR_MENU_TEXTO,
+        activebackground="#232b39", activeforeground="white",
         relief="flat", bd=0, pady=7, font=(E.FUENTE_UI, 9, "bold"), cursor="hand2",
         command=mod_ui_tarjeta.actualizar
     )
@@ -696,8 +688,8 @@ def main():
 
     # Fase 3 del plan: crear una fuente de audio nueva sin ir a OBS.
     E.boton_agregar_fuente = tk.Button(
-        E.barra, text="+  AGREGAR FUENTE", bg="#242d3d", fg=C.COLOR_MENU_TEXTO,
-        activebackground="#2f3a4d", activeforeground="white",
+        E.barra, text="+  AGREGAR FUENTE", bg="#151a23", fg=C.COLOR_MENU_TEXTO,
+        activebackground="#232b39", activeforeground="white",
         relief="flat", bd=0, pady=7, font=(E.FUENTE_UI, 9, "bold"), cursor="hand2",
         command=mod_audio_fuentes.abrir_selector_nueva_fuente
     )

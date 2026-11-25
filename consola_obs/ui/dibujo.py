@@ -197,7 +197,47 @@ def _dibujar_bisel_pixel(canvas, x0, y0, x1, y1, color_fondo, grosor=2):
     return id_relleno, ids_claro, ids_oscuro
 
 
+_cache_sombras = {}
+
+
+def _imagen_sombra_suave(ancho, alto, x0, y0, x1, y1, radio, color_fondo, desenfoque):
+    """Sombra con bordes realmente suaves (Pillow + desenfoque gaussiano),
+    del tamaño exacto del canvas y con su mismo color de fondo. Se
+    cachea: todas las tarjetas del mismo tamaño comparten la imagen."""
+    clave = (ancho, alto, x0, y0, x1, y1, radio, color_fondo, desenfoque)
+    foto = _cache_sombras.get(clave)
+    if foto is not None:
+        return foto
+    mascara = Image.new("L", (ancho, alto), 0)
+    ImageDraw.Draw(mascara).rounded_rectangle((x0, y0, x1, y1), radius=radio, fill=120)
+    mascara = mascara.filter(ImageFilter.GaussianBlur(desenfoque))
+    fondo = Image.new("RGB", (ancho, alto), _hex_a_rgb(color_fondo))
+    sombra = Image.new("RGB", (ancho, alto), _hex_a_rgb(C.COLOR_SOMBRA))
+    foto = ImageTk.PhotoImage(Image.composite(sombra, fondo, mascara))
+    if len(_cache_sombras) > 40:
+        _cache_sombras.clear()
+    _cache_sombras[clave] = foto
+    return foto
+
+
 def _dibujar_sombra_difusa(canvas, x0, y0, x1, y1, radio=14, capas=5, color_fondo_panel="#131825", tag="sombra_difusa"):
+    """Sombra detrás de una tarjeta. Con Pillow se dibuja suavizada y
+    difuminada (los polígonos de Tk no tienen antialias y dejaban las
+    esquinas escalonadas); sin Pillow, como antes, con capas de
+    polígonos."""
+    if HAY_PILLOW:
+        try:
+            ancho = int(float(canvas.cget("width")))
+            alto = int(float(canvas.cget("height")))
+            foto = _imagen_sombra_suave(
+                ancho, alto, int(x0) + 3, int(y0) + 4, int(x1) + 3, int(y1) + 4,
+                int(radio), canvas.cget("bg"), 3)
+            if not hasattr(canvas, "_fotos_sombra"):
+                canvas._fotos_sombra = []
+            canvas._fotos_sombra.append(foto)
+            return [canvas.create_image(0, 0, anchor="nw", image=foto, tags=(tag,))]
+        except Exception:
+            pass
     ids = []
     for i in range(capas):
         t = i / max(1, capas - 1)
@@ -488,14 +528,14 @@ def _placa_moderna_tk(ancho, alto, acento=None, encendido=False, hover=False, pr
         grosor = max(2 * S, round(lado * 0.016))
         if reproduciendo:
             borde = _mezclar_hex(acento or color_marco or "#2f7cf6", "#ffffff", 0.3)
-            cuerpo = _mezclar_hex("#2c3646", acento or color_marco or "#2f7cf6", 0.30)
+            cuerpo = _mezclar_hex("#1a1f29", acento or color_marco or "#2f7cf6", 0.30)
         elif encendido:
             borde = color_marco or acento or "#2f7cf6"
-            base = "#2c3646"
+            base = "#1a1f29"
             cuerpo = _mezclar_hex(base, acento, 0.22) if acento else base
         else:
             borde = color_marco or "#4d5b78"
-            cuerpo = "#232c3b"
+            cuerpo = "#141a22"
         if hover:
             cuerpo = _mezclar_hex(cuerpo, "#ffffff", 0.08)
         if presionado:
@@ -731,7 +771,7 @@ def _color_mute(muted):
     """Color del altavoz: rojo si muteado, o gris (más claro en Moderna)."""
     if muted:
         return "#ff5567"
-    return C.MOD_ICONO_APAGADO if E.es_moderna() else "#394151"
+    return C.MOD_ICONO_APAGADO if E.es_moderna() else "#2a303c"
 
 
 def _cuadrado_monitor(tipo):
@@ -1069,7 +1109,7 @@ def _actualizar_boton_circular(canvas, texto_nuevo=None, color_nuevo=None):
         # cuadrado, se usa el fondo (gris apagado si es None).
         _relleno = color_nuevo[0] if isinstance(color_nuevo, tuple) else color_nuevo
         if _relleno is None:
-            _relleno = "#394151"
+            _relleno = "#2a303c"
         if datos.get("usa_pillow"):
             imagen_tk = _renderizar_circulo_boton(datos["lado"], _relleno)
             canvas.itemconfig(datos["circulo"], image=imagen_tk)

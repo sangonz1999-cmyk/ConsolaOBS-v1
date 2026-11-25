@@ -403,16 +403,16 @@ def abrir_selector_nueva_fuente():
                     marco_lista_tipos, text=nombre_amigable, image=foto, compound="left",
                     value=kind,
                     variable=var_tipo_elegido, bg="#10141b", fg="white",
-                    activebackground="#1c2331", activeforeground="white",
-                    selectcolor="#1a202b", font=(E.FUENTE_UI, 10), anchor="w",
+                    activebackground="#10141c", activeforeground="white",
+                    selectcolor="#0f1319", font=(E.FUENTE_UI, 10), anchor="w",
                     justify="left", indicatoron=True, padx=6, pady=5, wraplength=340,
                 ).pack(fill="x")
             else:
                 tk.Radiobutton(
                     marco_lista_tipos, text=nombre_amigable, value=kind,
                     variable=var_tipo_elegido, bg="#10141b", fg="white",
-                    activebackground="#1c2331", activeforeground="white",
-                    selectcolor="#1a202b", font=(E.FUENTE_UI, 10), anchor="w",
+                    activebackground="#10141c", activeforeground="white",
+                    selectcolor="#0f1319", font=(E.FUENTE_UI, 10), anchor="w",
                     justify="left", indicatoron=True, padx=6, pady=5, wraplength=340,
                 ).pack(fill="x")
 
@@ -429,7 +429,7 @@ def abrir_selector_nueva_fuente():
         selector, text="Mostrar todos los tipos que informa OBS (no sólo los de audio)",
         variable=var_mostrar_todos, command=_reconstruir_lista,
         bg="#10141b", fg="#8e9ab3", activebackground="#10141b", activeforeground="white",
-        selectcolor="#1a202b", font=(E.FUENTE_UI, 8), anchor="w", wraplength=380,
+        selectcolor="#0f1319", font=(E.FUENTE_UI, 8), anchor="w", wraplength=380,
         justify="left",
     ).pack(fill="x", padx=12, pady=(6, 0))
 
@@ -440,7 +440,7 @@ def abrir_selector_nueva_fuente():
         font=(E.FUENTE_UI, 9),
     ).pack(anchor="w")
     entrada_nombre = tk.Entry(
-        marco_nombre, textvariable=var_nombre_fuente, bg="#1a202b", fg="white",
+        marco_nombre, textvariable=var_nombre_fuente, bg="#0f1319", fg="white",
         insertbackground="white", relief="flat", font=(E.FUENTE_UI, 9),
     )
     entrada_nombre.pack(fill="x", ipady=3)
@@ -506,7 +506,7 @@ def abrir_selector_nueva_fuente():
 
     tk.Button(
         marco_botones, text="Cancelar", command=selector.destroy,
-        bg="#323b4c", fg="white", relief="flat", font=(E.FUENTE_UI, 9),
+        bg="#252c38", fg="white", relief="flat", font=(E.FUENTE_UI, 9),
     ).pack(side="right", padx=(6, 0))
 
     tk.Button(

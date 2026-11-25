@@ -646,7 +646,7 @@ def _nivel_mul_vigente(nombre, ahora):
 
 
 def _seguir_nivel_horizontal(dib, db_objetivo, ahora):
-    """Caída suave y pico sostenido 0,8 s (igual que la barra vertical)."""
+    """Caída suave y pico sostenido C.DURACION_PICO_SEG (igual que la barra vertical)."""
     visual = dib["visual_db"]
     if db_objetivo >= visual:
         visual = db_objetivo
@@ -655,7 +655,7 @@ def _seguir_nivel_horizontal(dib, db_objetivo, ahora):
     pico, pico_t = dib["pico_db"], dib["pico_t"]
     if db_objetivo >= pico:
         pico, pico_t = db_objetivo, ahora
-    elif ahora - pico_t > 0.8:
+    elif ahora - pico_t > C.DURACION_PICO_SEG:
         pico = max(db_objetivo, pico - E.CAIDA_POR_CUADRO)
     dib["visual_db"], dib["pico_db"], dib["pico_t"] = visual, pico, pico_t
     return visual, pico
@@ -897,14 +897,14 @@ def actualizar_vu_meters_ui():
 
         if E.es_moderna():
             # Pico con sostenido (estilo OBS): sube al instante, se queda
-            # 0.8s quieto y después cae.
+            # quieto C.DURACION_PICO_SEG segundos y después cae.
             pico = widgets.get("vu_pico_db", -60.0)
             pico_t = widgets.get("vu_pico_t", 0.0)
             if widgets.get("oculta"):
                 pico, pico_t = -60.0, ahora
             elif db_objetivo >= pico:
                 pico, pico_t = db_objetivo, ahora
-            elif ahora - pico_t > 0.8:
+            elif ahora - pico_t > C.DURACION_PICO_SEG:
                 pico = max(db_objetivo, pico - E.CAIDA_POR_CUADRO)
             widgets["vu_pico_db"] = pico
             widgets["vu_pico_t"] = pico_t

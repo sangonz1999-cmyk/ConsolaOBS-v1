@@ -6,56 +6,53 @@ from consola_obs import estado as E
 from consola_obs import constantes as C
 from consola_obs import rutas as R
 from consola_obs.ui import dibujo as mod_ui_dibujo
+from consola_obs.ui import pintura as mod_ui_pintura
+
+
+def _ubicar_cabecera(ancho):
+    """Posición de los elementos de la derecha (engranaje y chip)."""
+    x_engranaje = ancho - 18 - 46
+    x_chip = x_engranaje - 14 - mod_ui_pintura.ChipEstado.ANCHO
+    return x_engranaje, x_chip
 
 
 def _redibujar_cabecera(event=None):
-    # Reposicionar el frame embebido (título, chip de estado, etc.) es
-    # barato — no crea nada nuevo — así que esto se hace en cada evento,
-    # sin esperar a nada, para que el ancho del contenido siga a la
-    # ventana sin demora.
     ancho = E.cabecera_fondo.winfo_width() or E.ventana.winfo_width() or C.ANCHO_VENTANA_REFERENCIA
-    E.cabecera_fondo.coords(E._ventana_cabecera_id, 0, 0)
-    E.cabecera_fondo.itemconfig(E._ventana_cabecera_id, width=ancho, height=C.ALTO_CABECERA)
-    # Gate ESPACIAL para el degradado: si no se movió lo suficiente, ni
-    # se reprograma (ver SALTO_MINIMO_REDIBUJO_PX en constantes).
+    x_engranaje, x_chip = _ubicar_cabecera(ancho)
+    E.cabecera_fondo.coords(E._id_engranaje, x_engranaje, 17)
+    E.cabecera_fondo.coords(E._id_chip_estado, x_chip, 20)
     ultimo = getattr(E.cabecera_fondo, "_ult_repintado", (0, 0))
-    if abs(ancho - ultimo[0]) < C.SALTO_MINIMO_REDIBUJO_PX:
+    if ancho == ultimo[0]:
         return
     E.cabecera_fondo._ult_repintado = (ancho, E.cabecera_fondo.winfo_height())
-
-    # Lo caro es el degradado de fondo: borra y vuelve a crear ~108
-    # rectángulos (franja del degradado vertical + franja de acento).
-    # Antes esto se hacía en CADA evento <Configure>, sin ningún límite
-    # — y mientras se arrastra el borde de la ventana, el sistema
-    # operativo manda decenas de esos eventos por segundo. Cada uno
-    # disparaba una recreación completa del degradado, compitiendo por
-    # CPU justo en el momento en que la interfaz necesita responder
-    # rápido: esa era una de las causas concretas del lag/tildado
-    # durante el arrastre (además de que, al estar todo tapado por el
-    # velo mientras se arrastra, redibujar el degradado en ese momento
-    # ni siquiera se llega a ver). Ahora se throttlea igual que el
-    # resto de los redimensionados de la app: se espera a que la
-    # cabecera deje de cambiar de ancho antes de redibujar el
-    # degradado, en vez de hacerlo en cada cuadro.
+    # El fondo se rehace cuando la ventana deja de cambiar de ancho (no
+    # en cada cuadro del arrastre).
     if E._trabajo_redibujado_cabecera["id"] is not None:
         E.ventana.after_cancel(E._trabajo_redibujado_cabecera["id"])
-    E._trabajo_redibujado_cabecera["id"] = E.ventana.after(120, _redibujar_degradado_cabecera)
+    E._trabajo_redibujado_cabecera["id"] = E.ventana.after(60, _redibujar_degradado_cabecera)
 
 
 def _redibujar_degradado_cabecera():
+    """Fondo de la cabecera (Pillow): degradado, resplandor de acento,
+    filo de luz y línea de acento. El chip y el engranaje reciben su
+    recorte del mismo fondo, así no se ve un recuadro liso detrás."""
     E._trabajo_redibujado_cabecera["id"] = None
-    E.cabecera_fondo.delete("fondo_cabecera")
     ancho = E.cabecera_fondo.winfo_width() or E.ventana.winfo_width() or C.ANCHO_VENTANA_REFERENCIA
-    # pasos=14 en vez de 48/60: a este tamaño de franja (unos 74px de
-    # alto) el ojo no distingue 14 escalones de color de 48, pero son
-    # una fracción de los rectángulos a crear cada vez que se redibuja.
-    ids = mod_ui_dibujo._gradiente_vertical(E.cabecera_fondo, 0, 0, ancho, C.ALTO_CABECERA, E.color_cabecera_arriba(), E.color_cabecera_abajo(), pasos=14)
-    for iid in ids:
-        E.cabecera_fondo.addtag_withtag("fondo_cabecera", iid)
-    ids_acento = mod_ui_dibujo._gradiente_horizontal(E.cabecera_fondo, 0, C.ALTO_CABECERA - 3, ancho, C.ALTO_CABECERA, E.color_acento(), E.color_acento_oscuro(), pasos=14)
-    for iid in ids_acento:
-        E.cabecera_fondo.addtag_withtag("fondo_cabecera", iid)
-    E.cabecera_fondo.tag_lower("fondo_cabecera")
+    if not HAY_PILLOW:
+        E.cabecera_fondo.config(bg=E.color_cabecera_arriba())
+        return
+    fondo = mod_ui_pintura.fondo_cabecera(ancho, C.ALTO_CABECERA)
+    E._fondo_cabecera_pil = fondo
+    E._foto_fondo_cabecera = mod_ui_pintura.a_tk(fondo)
+    E.cabecera_fondo.itemconfig(E._id_fondo_cabecera, image=E._foto_fondo_cabecera)
+    E.cabecera_fondo.tag_lower(E._id_fondo_cabecera)
+    x_engranaje, x_chip = _ubicar_cabecera(ancho)
+    try:
+        E.estado_chip.fijar_fondo(fondo.crop((x_chip, 20, x_chip + E.estado_chip.ANCHO,
+                                              20 + E.estado_chip.ALTO)))
+    except Exception:
+        pass
+    _redibujar_icono_engranaje()
 
 
 def _geometria_faders(cx, cy, radio):
@@ -153,34 +150,30 @@ def _imagen_boton_engranaje(lado, color_icono, hover=False, abierto=False):
 
 
 def _redibujar_icono_engranaje(event=None):
-    # El canvas es de tamaño fijo: si viene de un Configure y no cambió
-    # nada relevante, se saltea (los hover llaman sin evento y siempre
-    # repintan).
-    if event is not None:
-        lado_ahora = E.marco_engranaje.winfo_width()
-        ultimo = getattr(E.marco_engranaje, "_ult_repintado", (0, 0))
-        if abs(lado_ahora - ultimo[0]) < C.SALTO_MINIMO_REDIBUJO_PX:
-            return
-        E.marco_engranaje._ult_repintado = (lado_ahora, E.marco_engranaje.winfo_height())
+    """Botón de Ajustes: placa con degradado y relieve (sobre el recorte
+    del fondo de la cabecera) + el ícono de faders."""
+    lado = 46
     E.marco_engranaje.delete("all")
-    lado = E.marco_engranaje.winfo_width() or 46
-    E.marco_engranaje.config(bg=E.color_cabecera_arriba())
-    if HAY_PILLOW:
-        # Con el menú abierto el ícono va en acento claro (no en negro
-        # como antes): en negro se perdía contra el fondo oscuro.
-        color = (E.color_acento_claro() if E._estado_engranaje["abierto"] else (
-            "#d7e6ff" if E._estado_engranaje["hover"] else "#aebbd8"
-        ))
+    hover = E._estado_engranaje["hover"]
+    abierto = E._estado_engranaje["abierto"]
+    color = (E.color_acento_claro() if abierto else ("#e4ecfa" if hover else "#b6c3dc"))
+    fondo = getattr(E, "_fondo_cabecera_pil", None)
+    if HAY_PILLOW and fondo is not None:
         try:
-            foto = _imagen_boton_engranaje(
-                lado, color, E._estado_engranaje["hover"], E._estado_engranaje["abierto"]
-            )
-            E._imagen_engranaje["foto"] = foto
-            E.marco_engranaje.create_image(0, 0, anchor="nw", image=foto)
+            ancho = E.cabecera_fondo.winfo_width() or C.ANCHO_VENTANA_REFERENCIA
+            x_engranaje, _ = _ubicar_cabecera(ancho)
+            lienzo = fondo.crop((x_engranaje, 17, x_engranaje + lado, 17 + lado)).convert("RGBA")
+            boton = mod_ui_pintura.boton_redondo(40, hover, abierto)
+            mod_ui_pintura.pegar_con_sombra(lienzo, boton, 3, 2, 10, desenfoque=3, alfa=150, dy=2)
+            icono = _imagen_boton_engranaje(40, color, hover, abierto)
+            E._icono_engranaje_tk = icono
+            E._imagen_engranaje["foto"] = mod_ui_pintura.a_tk(lienzo)
+            E.marco_engranaje.create_image(0, 0, anchor="nw", image=E._imagen_engranaje["foto"])
+            E.marco_engranaje.create_image(3, 2, anchor="nw", image=icono)
             return
         except Exception:
             pass
-    color = E.color_acento() if (E._estado_engranaje["hover"] or E._estado_engranaje["abierto"]) else "#9fb0d8"
+    E.marco_engranaje.config(bg=E.color_cabecera_arriba())
     margen = max(2, round(lado * 0.14))
     _dibujar_engranaje(E.marco_engranaje, lado / 2, lado / 2, lado / 2 - margen, color=color)
 
@@ -205,7 +198,7 @@ def _seccion_menu(texto, padre=None):
         contenedor, text=texto, bg=C.COLOR_MENU_FONDO, fg=C.COLOR_MENU_TITULO,
         font=(E.FUENTE_UI, 8, "bold")
     ).pack(side="left")
-    linea = tk.Frame(contenedor, bg="#232c3d", height=1)
+    linea = tk.Frame(contenedor, bg="#141a23", height=1)
     linea.pack(side="left", fill="x", expand=True, padx=(10, 0), pady=(6, 0))
     return contenedor
 
@@ -237,7 +230,7 @@ def _ayuda_menu(padre, texto):
 def _entrada_menu(padre, **extras):
     entrada = tk.Entry(
         padre, bg=C.COLOR_MENU_CAMPO, fg="white", insertbackground="white", relief="flat",
-        highlightthickness=1, highlightbackground="#2b3548", highlightcolor=E.color_acento(),
+        highlightthickness=1, highlightbackground="#202735", highlightcolor=E.color_acento(),
         font=(E.FUENTE_UI, 10), **extras
     )
     entrada.pack(side="left", fill="x", expand=True, ipady=4)
@@ -353,64 +346,43 @@ def _seguir_ventana_con_menu(event=None):
 
 
 def repintar_logo_cabecera():
-    """Dibuja el logo: el PNG si existe, o el ecualizador con el color
-    de acento del tema actual."""
+    """Logo de la cabecera: el PNG de assets/iconos si existe; si no, el
+    ecualizador sobre un cuadrado con degradado y sombra."""
     try:
-        E.marco_icono_cabecera.delete("all")
-    except Exception:
-        return
-    E._ruta_logo_cabecera = os.path.join(R.CARPETA_ICONOS, "logo_cabecera.png")
-    if HAY_PILLOW and os.path.exists(E._ruta_logo_cabecera):
-        try:
-            _img_logo = Image.open(E._ruta_logo_cabecera).convert("RGBA")
-            _img_logo = ImageOps.contain(_img_logo, (44, 44))
-            E._imagen_logo_cabecera["foto"] = ImageTk.PhotoImage(_img_logo)
-            E.marco_icono_cabecera.create_image(24, 24, image=E._imagen_logo_cabecera["foto"])
+        if HAY_PILLOW and os.path.exists(E._ruta_logo_cabecera):
+            img = Image.open(E._ruta_logo_cabecera).convert("RGBA")
+            img = ImageOps.contain(img, (48, 48))
+            lienzo = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
+            lienzo.alpha_composite(img, (8 + (48 - img.width) // 2, 6 + (48 - img.height) // 2))
+        elif HAY_PILLOW:
+            lienzo = mod_ui_pintura.logo_cabecera(48)
+        else:
+            mod_ui_dibujo._dibujar_icono_ecualizador(E.cabecera_fondo, 44, 40, 26, color=E.color_acento())
             return
-        except Exception:
-            pass
-    else:
-        try:
-            mod_ui_dibujo._dibujar_rect_redondeado(
-                E.marco_icono_cabecera, 2, 2, 46, 46, radio=12,
-                fill="#283040", outline="#394151", width=1)
-        except Exception:
-            pass
-    try:
-        mod_ui_dibujo._dibujar_icono_ecualizador(
-            E.marco_icono_cabecera, 24, 24, 26, color=E.color_acento())
+        E._imagen_logo_cabecera["foto"] = mod_ui_pintura.a_tk(lienzo)
+        E.cabecera_fondo.itemconfig(E._id_logo_cabecera, image=E._imagen_logo_cabecera["foto"])
     except Exception:
         pass
 
 
 def aplicar_tema_cabecera():
     """Aplica el tema actual a la barra superior (se llama al arrancar y
-    al cambiar de interfaz): fondos grises/azulados, degradado, logo,
-    engranaje y chip de estado."""
+    al cambiar de interfaz): fondo, logo, engranaje y chip de estado."""
     C.COLOR_CABECERA_ARRIBA = E.color_cabecera_arriba()
     C.COLOR_CABECERA_ABAJO = E.color_cabecera_abajo()
     try:
         E.cabecera_fondo.config(bg=C.COLOR_CABECERA_ARRIBA)
-        E.cabecera.config(bg=C.COLOR_CABECERA_ARRIBA)
-        E.marco_icono_cabecera.config(bg=C.COLOR_CABECERA_ARRIBA)
-        E.marco_titulos_cabecera.config(bg=C.COLOR_CABECERA_ARRIBA)
-        E.titulo.config(bg=C.COLOR_CABECERA_ARRIBA)
-        E.subtitulo.config(bg=C.COLOR_CABECERA_ARRIBA)
     except Exception:
         pass
     repintar_logo_cabecera()
     try:
+        E.cabecera_fondo._ult_repintado = (0, 0)
         _redibujar_degradado_cabecera()
-    except Exception:
-        pass
-    try:
-        _redibujar_icono_engranaje()
     except Exception:
         pass
     try:
         if E.conectado:
             E.estado.config(fg=E.color_acento())
-            E.estado_chip.config(highlightbackground=E.color_acento())
         else:
             E.boton_conectar.config(bg=E.color_acento(), activebackground=E.color_acento_claro())
     except Exception:

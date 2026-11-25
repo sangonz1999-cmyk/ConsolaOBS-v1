@@ -140,12 +140,12 @@ def color_barra_titulo():
 
 def color_cabecera_arriba():
     """Fondo superior de la barra principal (gris azulado en Moderna)."""
-    return "#2f3a4e" if es_moderna() else "#1c2637"
+    return "#232b3a" if es_moderna() else "#101620"
 
 
 def color_cabecera_abajo():
     """Fondo inferior de la barra principal (gris azulado en Moderna)."""
-    return "#222b3a" if es_moderna() else "#0c111b"
+    return "#141922" if es_moderna() else "#0c111b"
 
 
 def color_acento():
@@ -178,6 +178,8 @@ _kinds_con_audio = set()
 fuentes_ocultas = set()
 orden_fuentes_criterios = []
 mostrar_ocultas = True
+# Mostrar las tarjetas en gris (fuera de la escena al aire o muteadas).
+mostrar_inactivas = True
 # Fuentes con al menos un filtro de audio HABILITADO (criterio "con
 # filtros primero"; el Nivelador propio no cuenta porque lo pone el
 # programa solo, no el usuario).

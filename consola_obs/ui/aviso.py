@@ -12,7 +12,7 @@ import tkinter as tk
 from consola_obs import estado as E
 
 COLORES = {
-    "info": ("#1c2433", "#e8edf6", "#3d8bfd"),
+    "info": ("#10151e", "#e8edf6", "#3d8bfd"),
     "ok": ("#16261f", "#e8f6ef", "#2fd693"),
     "aviso": ("#2a2416", "#f6efe0", "#ffb84d"),
     "error": ("#2a1719", "#f6e5e7", "#ff5d6c"),

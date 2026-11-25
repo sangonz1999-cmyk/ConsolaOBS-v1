@@ -107,12 +107,12 @@ def abrir_propiedades(nombre):
         _estilo = getattr(E, "_estilo_scrollbar", None) or ttk.Style()
         _estilo.configure(
             "Propiedades.Vertical.TScrollbar",
-            background="#2b3547", troughcolor="#10141b", bordercolor="#10141b",
-            arrowcolor="#3d4a61", relief="flat", arrowsize=0,
+            background="#191f29", troughcolor="#10141b", bordercolor="#10141b",
+            arrowcolor="#2d3748", relief="flat", arrowsize=0,
         )
         _estilo.map(
             "Propiedades.Vertical.TScrollbar",
-            background=[("active", "#3d4a61")],
+            background=[("active", "#2d3748")],
         )
     except Exception:
         pass
@@ -320,7 +320,7 @@ def abrir_propiedades(nombre):
         control_slider = tk.Scale(
             fila, from_=minimo, to=maximo, resolution=paso,
             orient="horizontal", showvalue=False, variable=var_num, command=_al_mover,
-            bg=E.color_acento(), fg="white", troughcolor="#293244",
+            bg=E.color_acento(), fg="white", troughcolor="#181d27",
             highlightthickness=0, activebackground=E.color_acento_claro(), sliderrelief="flat",
             sliderlength=18, width=12
         )
@@ -357,7 +357,7 @@ def abrir_propiedades(nombre):
         tk.Checkbutton(
             fila, text=etiqueta_texto, variable=var_bool, command=aplicar,
             bg="#10141b", fg="white", activebackground="#10141b", activeforeground="white",
-            selectcolor="#1a202b", font=(E.FUENTE_UI, 9), anchor="w"
+            selectcolor="#0f1319", font=(E.FUENTE_UI, 9), anchor="w"
         ).pack(side="left", fill="x", expand=True)
 
         controles[clave] = var_bool.get
@@ -434,7 +434,7 @@ def abrir_propiedades(nombre):
         contenedor = _fila_etiquetada(clave, etiqueta_texto)
         var_txt = tk.StringVar(value=valor_inicial or "")
         entrada = tk.Entry(
-            contenedor, textvariable=var_txt, bg="#1a202b", fg="white",
+            contenedor, textvariable=var_txt, bg="#0f1319", fg="white",
             insertbackground="white", relief="flat", font=(E.FUENTE_UI, 9)
         )
         entrada.pack(fill="x", ipady=3)
@@ -453,9 +453,9 @@ def abrir_propiedades(nombre):
 
         var_txt = tk.StringVar(value=valor_inicial or "")
         entrada = tk.Entry(
-            marco_campo, textvariable=var_txt, bg="#1a202b", fg="white",
+            marco_campo, textvariable=var_txt, bg="#0f1319", fg="white",
             insertbackground="white", relief="flat", font=(E.FUENTE_UI, 9), state="readonly",
-            readonlybackground="#1a202b"
+            readonlybackground="#0f1319"
         )
         entrada.pack(side="left", fill="x", expand=True, ipady=3)
 
@@ -469,7 +469,7 @@ def abrir_propiedades(nombre):
 
         tk.Button(
             marco_campo, text="Examinar", command=_examinar,
-            bg="#3d4d66", fg="white", relief="flat", font=(E.FUENTE_UI, 8)
+            bg="#2d394b", fg="white", relief="flat", font=(E.FUENTE_UI, 8)
         ).pack(side="right", padx=(6, 0))
 
         controles[clave] = var_txt.get
@@ -692,7 +692,7 @@ def abrir_propiedades(nombre):
 
     tk.Button(
         barra_botones, text="Por defecto", command=_restaurar_por_defecto,
-        bg="#3d4d66", fg="white", relief="flat", font=(E.FUENTE_UI, 9)
+        bg="#2d394b", fg="white", relief="flat", font=(E.FUENTE_UI, 9)
     ).pack(side="left", ipadx=10, ipady=3)
 
     tk.Button(
@@ -702,7 +702,7 @@ def abrir_propiedades(nombre):
 
     tk.Button(
         barra_botones, text="Cancelar", command=_cancelar,
-        bg="#3d4d66", fg="white", relief="flat", font=(E.FUENTE_UI, 9)
+        bg="#2d394b", fg="white", relief="flat", font=(E.FUENTE_UI, 9)
     ).pack(side="right", padx=(0, 8), ipadx=12, ipady=3)
 
     # La "X" de la ventana cancela, igual que en OBS.

@@ -10,22 +10,28 @@ drop entre lados y menú de clic derecho.
 import os
 import threading
 import tkinter as tk
+import tkinter.font as tkfont
 from tkinter import messagebox, ttk
 
 from consola_obs import estado as E
+from consola_obs.compat import HAY_PILLOW
 from consola_obs import constantes as C
 from consola_obs import configuracion as mod_configuracion
 from consola_obs.audio import musica as mod_musica
 from consola_obs.ui import dibujo as mod_ui_dibujo
+from consola_obs.ui import pintura as mod_ui_pintura
 from consola_obs.ui import menu_moderno as mod_menu_moderno
 
-ALTURA_MINI = 82
+ALTURA_MINI = 100
 ALTURA_PANEL = 300
 INTERVALO_REFRESCO_MS = 250
-COLOR_PISTA = "#242d3d"
+COLOR_PISTA = "#0f1319"
 COLOR_TIEMPO = "#8fa0bd"
-COLOR_FILA_SONANDO = "#31435c"
-COLOR_FONDO_TABLA = "#151a24"
+COLOR_FILA_SONANDO = "#22385e"
+COLOR_FONDO_TABLA = "#161b25"
+COLOR_FILA_ALTERNA = "#0f1319"
+COLOR_TEXTO_TENUE = "#8a93a5"
+COLOR_BOTON_HOVER = "#2b3341"
 
 _w = {}
 _loop = {"en_marcha": False}
@@ -73,29 +79,41 @@ def _icono_barra(nombre):
     return foto
 
 
+def _con_hover(boton, fondo, fondo_hover=None):
+    """Resalte suave al pasar el mouse (los botones de la barra no tienen
+    caja propia: se 'encienden' sólo al apuntarlos)."""
+    fondo_hover = fondo_hover or COLOR_BOTON_HOVER
+    boton.datos_fondo = fondo
+    boton.bind("<Enter>", lambda e: boton.config(bg=fondo_hover))
+    boton.bind("<Leave>", lambda e: boton.config(bg=getattr(boton, "datos_fondo", fondo)))
+    return boton
+
+
 def _boton_transporte(padre, texto, comando, ancho=3):
+    fondo = E.color_barra_titulo()
     boton = tk.Button(
-        padre, text=texto, width=ancho, bg="#242d3d", fg="white",
-        activebackground="#2f3a4d", activeforeground="white",
+        padre, text=texto, width=ancho, bg=fondo, fg="white",
+        activebackground=COLOR_BOTON_HOVER, activeforeground="white",
         relief="flat", bd=0, font=(E.FUENTE_UI, 11), cursor="hand2",
         command=comando,
     )
     boton.pack(side="left", padx=1)
-    return boton
+    return _con_hover(boton, fondo)
 
 
-def _boton_icono(padre, svg, texto_respaldo, comando):
-    """Botón solo-icono de 34x28 (o de texto si el SVG faltó)."""
+def _boton_icono(padre, svg, texto_respaldo, comando, ancho=32):
+    """Botón solo-icono (o de texto si el SVG faltó), sin caja propia."""
     foto = _icono_barra(svg)
     if foto is None:
         return _boton_transporte(padre, texto_respaldo, comando)
+    fondo = E.color_barra_titulo()
     boton = tk.Button(
-        padre, image=foto, width=34, height=28, bg="#242d3d",
-        activebackground="#2f3a4d", relief="flat", bd=0, cursor="hand2",
+        padre, image=foto, width=ancho, height=30, bg=fondo,
+        activebackground=COLOR_BOTON_HOVER, relief="flat", bd=0, cursor="hand2",
         command=comando,
     )
     boton.pack(side="left", padx=1)
-    return boton
+    return _con_hover(boton, fondo)
 
 
 def _alternar_playpausa():
@@ -212,28 +230,59 @@ def _clic_progreso(event):
         if dur <= 0:
             return
         ancho = _w["progreso"].winfo_width()
-        if ancho <= 1:
+        margen = mod_ui_pintura.MARGEN_BARRA
+        if ancho <= 2 * margen + 1:
             return
-        frac = min(1.0, max(0.0, float(event.x) / float(ancho)))
+        frac = min(1.0, max(0.0, (float(event.x) - margen) / float(ancho - 2 * margen)))
         mod_musica.seek_ms(frac * dur)
     except Exception:
         pass
 
 
 def _dibujar_progreso(frac):
+    """Barra de tiempo: imagen en alta resolución (Pillow). Sólo se vuelve
+    a generar cuando cambió el ancho de la barra o avanzó al menos 1 px."""
     try:
         lienzo = _w["progreso"]
         ancho = lienzo.winfo_width()
         alto = lienzo.winfo_height()
         if ancho <= 1 or alto <= 1:
             return
+        frac = min(1.0, max(0.0, frac))
+        px = int((ancho - 2 * mod_ui_pintura.MARGEN_BARRA) * frac)
+        clave = (ancho, alto, px, E.color_acento())
+        if _w.get("clave_progreso") == clave:
+            return
+        _w["clave_progreso"] = clave
+        if HAY_PILLOW:
+            foto = mod_ui_pintura.a_tk(
+                mod_ui_pintura.imagen_barra_tiempo(ancho, alto, frac, E.color_acento()))
+            _w["foto_progreso"] = foto
+            lienzo.delete("all")
+            lienzo.create_image(0, 0, anchor="nw", image=foto)
+            return
         lienzo.delete("all")
-        lienzo.create_rectangle(0, 0, ancho, alto, fill=COLOR_PISTA, outline="")
-        hasta = int(ancho * min(1.0, max(0.0, frac)))
-        if hasta > 0:
-            lienzo.create_rectangle(0, 0, hasta, alto, fill=E.color_acento(), outline="")
+        y = alto / 2
+        x0, x1 = 8, ancho - 8
+        lienzo.create_line(x0, y, x1, y, fill=COLOR_PISTA, width=6, capstyle="round")
+        if frac > 0:
+            hasta = x0 + (x1 - x0) * frac
+            lienzo.create_line(x0, y, hasta, y, fill=E.color_acento(), width=6, capstyle="round")
+            lienzo.create_oval(hasta - 7, y - 7, hasta + 7, y + 7, fill="white", outline="")
     except Exception:
         pass
+
+
+def _elidir(texto, fuente_tk, ancho):
+    """Recorta 'texto' con "…" para que entre en 'ancho' píxeles."""
+    try:
+        if ancho <= 20 or fuente_tk.measure(texto) <= ancho:
+            return texto
+        while texto and fuente_tk.measure(texto + "…") > ancho:
+            texto = texto[:-1]
+        return texto.rstrip() + "…"
+    except Exception:
+        return texto
 
 
 def _refrescar_mini_player():
@@ -244,38 +293,47 @@ def _refrescar_mini_player():
         snap = mod_musica.estado_actual()
         titulo = snap.get("titulo")
         if titulo:
-            texto = ("♪ " + titulo)[:48]
-            _w["titulo"].config(text=texto, fg="white")
+            _w["titulo"].config(
+                text=_elidir(titulo, _w["fuente_titulo"], _w["titulo"].winfo_width() - 4), fg="white")
+            try:
+                carpeta = mod_musica.album_de_rel(snap.get("rel")) or ""
+            except Exception:
+                carpeta = ""
+            estado = {"SONANDO": "Sonando", "PAUSADA": "En pausa"}.get(snap.get("estado"), "Detenida")
+            _w["subtitulo"].config(text=_elidir(
+                f"{estado}  ·  {carpeta}" if carpeta else estado,
+                _w["fuente_subtitulo"], _w["subtitulo"].winfo_width() - 4))
         else:
-            _w["titulo"].config(text="Sin música — abrí la 🎵 Biblioteca", fg="#828da6")
+            _w["titulo"].config(text="Sin música", fg=COLOR_TEXTO_TENUE)
+            _w["subtitulo"].config(text="Elegí un tema en la biblioteca")
         if snap["estado"] == "SONANDO" and _w.get("img_pause") is not None:
-            _w["play"].config(image=_w["img_pause"], text="", width=34, height=28)
+            _w["play"].config(image=_w["img_pause"], text="", width=40, height=30)
         elif _w.get("img_play") is not None:
-            _w["play"].config(image=_w["img_play"], text="", width=34, height=28)
+            _w["play"].config(image=_w["img_play"], text="", width=40, height=30)
         else:
             # OJO: height en píxeles solo vale con imagen; en texto va
             # en líneas (28 serían 28 renglones: el botón gigante).
             _w["play"].config(image="", text="▶", width=3, height=1)
         dur = float(snap.get("duracion_ms") or 0.0)
         cur = float(snap.get("cursor_ms") or 0.0)
-        _w["tiempos"].config(
-            text=f"{mod_musica.formatear_ms(cur)} / {mod_musica.formatear_ms(dur)}"
-        )
+        _w["t_actual"].config(text=mod_musica.formatear_ms(cur))
+        _w["t_total"].config(text=mod_musica.formatear_ms(dur))
         _dibujar_progreso(cur / dur if dur > 0 else 0.0)
         modo = snap.get("modo") or ("repetir" if snap.get("repetir") else "off")
         # Un solo icono para los 3 estados: apagado oscuro, repetir
         # gris seleccionado, mezclar con el acento del diseño.
         if _w.get("img_mezclar") is not None:
+            fondo_modo = {"mezclar": E.color_acento(),
+                          "repetir": "#2c3749"}.get(modo, E.color_barra_titulo())
+            _w["repetir"].datos_fondo = fondo_modo
             _w["repetir"].config(image=_w["img_mezclar"], text="",
-                                 width=34, height=28,
-                                 bg={"mezclar": E.color_acento(),
-                                     "repetir": "#3b4a63"}.get(modo, "#242d3d"))
+                                 width=32, height=30, bg=fondo_modo)
         elif modo == "mezclar":
             _w["repetir"].config(image="", text="🔀", width=3, height=1,
                                  bg=E.color_acento(), fg="white")
         else:
             _w["repetir"].config(image="", text="🔁", width=3, height=1,
-                                 bg=(E.color_acento() if modo == "repetir" else "#242d3d"),
+                                 bg=(E.color_acento() if modo == "repetir" else "#151a23"),
                                  fg="white")
     except Exception:
         pass
@@ -297,8 +355,13 @@ def _refrescar_mini_player():
 # vive en _w (claves "vol_*"), así se limpia solo al reconstruir la barra.
 VOL_ANCHO, VOL_ALTO, VOL_MARGEN = 34, 112, 16
 VOL_RADIO_PERILLA = 9
-VOL_COLOR_BORDE = "#3b4760"
-VOL_COLOR_BOTON, VOL_COLOR_BOTON_HOVER = "#242d3d", "#2f3a4d"
+VOL_COLOR_BORDE = "#2c3547"
+VOL_COLOR_BOTON_HOVER = "#2b3341"
+
+
+def _color_boton_vol():
+    """La bocina va sin caja propia, como el resto de los botones."""
+    return E.color_barra_titulo()
 
 
 def _vol_musica_pc_pct():
@@ -399,7 +462,7 @@ def _vol_cerrar():
         if _w.get(clave) is not None:
             _w[clave].withdraw()
     try:
-        _w["vol_etiqueta"].config(bg=VOL_COLOR_BOTON)
+        _w["vol_etiqueta"].config(bg=_color_boton_vol())
     except Exception:
         pass
 
@@ -514,11 +577,11 @@ def _vol_mostrar(event=None):
 def _construir_boton_volumen(fila):
     """Bocina del mismo tamaño que los botones de transporte (34x28),
     separada un poco de ellos. Hover = barra de volumen."""
-    marco = tk.Frame(fila, bg=VOL_COLOR_BOTON, width=34, height=28)
-    marco.pack(side="left", padx=(8, 1))
+    marco = tk.Frame(fila, bg=_color_boton_vol(), width=32, height=30)
+    marco.pack(side="left", padx=(1, 1))
     marco.pack_propagate(False)
     _w["img_vol"] = mod_ui_dibujo._imagen_svg("menu/menu_pad_sonido.svg", 18)
-    etiqueta = tk.Label(marco, bg=VOL_COLOR_BOTON, fg="white", cursor="hand2",
+    etiqueta = tk.Label(marco, bg=_color_boton_vol(), fg="white", cursor="hand2",
                         image=_w["img_vol"] or "",
                         text="" if _w["img_vol"] else "🔊")
     etiqueta.pack(fill="both", expand=True)
@@ -547,50 +610,87 @@ def construir_mini_player():
     except Exception:
         pass
 
-    marco = tk.Frame(E.marco_fuentes, bg=E.color_barra_titulo(), height=ALTURA_MINI)
+    fondo = E.color_barra_titulo()
+    marco = tk.Frame(E.marco_fuentes, bg=fondo, height=ALTURA_MINI)
     marco.pack(side="bottom", fill="x")
     marco.pack_propagate(False)
     _w["marco"] = marco
 
     tk.Frame(marco, bg=E.color_acento(), height=2).pack(side="top", fill="x")
 
-    fila = tk.Frame(marco, bg=E.color_barra_titulo())
-    fila.pack(side="top", fill="x", padx=8, pady=(6, 2))
+    # Fila de tiempo: transcurrido | barra | total (clic en la barra = saltar).
+    fila_tiempo = tk.Frame(marco, bg=fondo)
+    fila_tiempo.pack(side="top", fill="x", padx=12, pady=(8, 0))
+    _w["t_actual"] = tk.Label(fila_tiempo, text="00:00", bg=fondo, fg=COLOR_TIEMPO,
+                              font=(E.FUENTE_UI, 8, "bold"), width=5, anchor="e")
+    _w["t_actual"].pack(side="left")
+    _w["progreso"] = tk.Canvas(
+        fila_tiempo, height=20, bg=fondo, highlightthickness=0, cursor="hand2"
+    )
+    _w["progreso"].pack(side="left", fill="x", expand=True, padx=2)
+    _w["progreso"].bind("<Button-1>", _clic_progreso)
+    _w["t_total"] = tk.Label(fila_tiempo, text="00:00", bg=fondo, fg=COLOR_TIEMPO,
+                             font=(E.FUENTE_UI, 8, "bold"), width=5, anchor="w")
+    _w["t_total"].pack(side="left")
 
-    # Play/pausa con iconos SVG: pausa sonando, triángulo en pausa.
-    _w["play"] = _boton_transporte(fila, "▶", _alternar_playpausa)
-    _w["img_pause"] = _icono_barra("menu_barra_pause.svg")
-    _w["img_play"] = _icono_barra("menu_barra_play.svg")
-    _boton_icono(fila, "menu_barra_stop.svg", "⏹", _detener)
-    _boton_icono(fila, "menu_barra_reiniciar.svg", "↻", _reiniciar)
-    _boton_icono(fila, "menu_barra_anterior.svg", "⏮", _anterior)
-    _boton_icono(fila, "menu_barra_siguiente.svg", "⏭", _siguiente)
-    # Modo (repetir/mezclar/off): el icono shuffle es para mezclar;
-    # repetir usa el emoji para distinguirse.
+    # Fila de controles en TRES zonas que se reparten el ancho: a la
+    # izquierda lo que suena, en el centro el transporte (siempre
+    # centrado) y a la derecha volumen y biblioteca. Con la ventana
+    # angosta sólo se recorta el título, nada se corre ni se superpone.
+    fila = tk.Frame(marco, bg=fondo)
+    fila.pack(side="top", fill="both", expand=True, padx=12, pady=(2, 8))
+    fila.columnconfigure(0, weight=1, uniform="zona", minsize=120)
+    fila.columnconfigure(1, weight=0)
+    fila.columnconfigure(2, weight=1, uniform="zona", minsize=120)
+
+    izquierda = tk.Frame(fila, bg=fondo)
+    izquierda.grid(row=0, column=0, sticky="nsew")
+    centro = tk.Frame(fila, bg=fondo)
+    centro.grid(row=0, column=1, sticky="ns", padx=10)
+    derecha = tk.Frame(fila, bg=fondo)
+    derecha.grid(row=0, column=2, sticky="nsew")
+
+    # Izquierda: título y, debajo, estado + carpeta.
+    _w["fuente_titulo"] = tkfont.Font(family=E.FUENTE_UI, size=10, weight="bold")
+    _w["fuente_subtitulo"] = tkfont.Font(family=E.FUENTE_UI, size=8)
+    _w["titulo"] = tk.Label(
+        izquierda, text="Sin música", bg=fondo, fg=COLOR_TEXTO_TENUE,
+        font=_w["fuente_titulo"], anchor="w",
+    )
+    _w["titulo"].pack(side="top", fill="x", pady=(5, 0))
+    _w["subtitulo"] = tk.Label(
+        izquierda, text="Elegí un tema en la biblioteca", bg=fondo, fg=COLOR_TEXTO_TENUE,
+        font=_w["fuente_subtitulo"], anchor="w",
+    )
+    _w["subtitulo"].pack(side="top", fill="x")
+
+    # Centro: modo | anterior | PLAY | siguiente | detener.
     _w["img_mezclar"] = _icono_barra("menu_barra_repetir.svg")
     if _w["img_mezclar"] is None:
-        _w["repetir"] = _boton_transporte(fila, "🔁", _alternar_modo)
+        _w["repetir"] = _boton_transporte(centro, "🔁", _alternar_modo)
     else:
         _w["repetir"] = tk.Button(
-            fila, image=_w["img_mezclar"], width=34, height=28, bg="#242d3d",
-            activebackground="#2f3a4d", relief="flat", bd=0, cursor="hand2",
+            centro, image=_w["img_mezclar"], width=32, height=30, bg=fondo,
+            activebackground=COLOR_BOTON_HOVER, relief="flat", bd=0, cursor="hand2",
             command=_alternar_modo,
         )
         _w["repetir"].pack(side="left", padx=1)
-    _construir_boton_volumen(fila)
-
-    _w["titulo"] = tk.Label(
-        fila, text="Sin música — abrí la 🎵 Biblioteca", bg=E.color_barra_titulo(),
-        fg="#828da6", font=(E.FUENTE_UI, 10, "bold"), anchor="w",
+        _con_hover(_w["repetir"], fondo)
+    _boton_icono(centro, "menu_barra_anterior.svg", "⏮", _anterior)
+    _w["img_pause"] = _icono_barra("menu_barra_pause.svg")
+    _w["img_play"] = _icono_barra("menu_barra_play.svg")
+    _w["play"] = tk.Button(
+        centro, image=_w["img_play"] or "", text="" if _w["img_play"] else "▶",
+        width=40 if _w["img_play"] else 3, height=30 if _w["img_play"] else 1,
+        bg=E.color_acento(), fg="white", activebackground=C.MOD_ACENTO_CLARO,
+        relief="flat", bd=0, cursor="hand2", command=_alternar_playpausa,
     )
-    _w["titulo"].pack(side="left", fill="x", expand=True, padx=(8, 4))
+    _w["play"].pack(side="left", padx=4)
+    _boton_icono(centro, "menu_barra_siguiente.svg", "⏭", _siguiente)
+    _boton_icono(centro, "menu_barra_stop.svg", "⏹", _detener)
+    _boton_icono(centro, "menu_barra_reiniciar.svg", "↻", _reiniciar)
 
-    _w["tiempos"] = tk.Label(
-        fila, text="00:00 / 00:00", bg=E.color_barra_titulo(),
-        fg=COLOR_TIEMPO, font=(E.FUENTE_UI, 8, "bold"),
-    )
-    _w["tiempos"].pack(side="left", padx=(0, 6))
-
+    # Derecha: volumen y Biblioteca, pegados al borde.
     _foto_nota = _icono_barra("menu_barra_nota.svg")
     if _foto_nota is None:
         texto_biblio, img_biblio = "🎵 Biblioteca ▲", ""
@@ -599,19 +699,16 @@ def construir_mini_player():
         texto_biblio, img_biblio = "Biblioteca ▲", _foto_nota
         _w["biblio_con_icono"] = True
     _w["boton_biblio"] = tk.Button(
-        fila, text=texto_biblio, image=img_biblio, compound="left",
-        bg="#242d3d", fg="white",
-        activebackground="#2f3a4d", activeforeground="white",
+        derecha, text=texto_biblio, image=img_biblio, compound="left",
+        bg="#252c39", fg="white", padx=10, pady=4,
+        activebackground=COLOR_BOTON_HOVER, activeforeground="white",
         relief="flat", bd=0, font=(E.FUENTE_UI, 9, "bold"), cursor="hand2",
         command=_alternar_panel_biblioteca,
     )
-    _w["boton_biblio"].pack(side="left")
-
-    _w["progreso"] = tk.Canvas(
-        marco, height=12, bg=COLOR_PISTA, highlightthickness=0, cursor="hand2"
-    )
-    _w["progreso"].pack(side="top", fill="x", padx=10, pady=(2, 6))
-    _w["progreso"].bind("<Button-1>", _clic_progreso)
+    _w["boton_biblio"].pack(side="right")
+    _con_hover(_w["boton_biblio"], "#252c39")
+    _construir_boton_volumen(derecha)
+    _w["vol_boton"].pack_configure(side="right", padx=(0, 8))
 
     _construir_panel()
 
@@ -653,9 +750,11 @@ _dnd = {"origen": None, "iid": None, "x0": 0, "y0": 0, "activo": False}
 
 COLUMNAS_TABLA = ("n", "titulo", "album", "fecha", "dur")
 COLUMNAS_PLAYLIST = ("n", "titulo", "album")
-TITULOS_TABLA = {"n": "#", "titulo": "Título", "album": "Álbum",
-                 "fecha": "Agregado", "dur": "🕒"}
-ANCHOS_TABLA = {"n": 28, "titulo": 260, "album": 90, "fecha": 92, "dur": 56}
+TITULOS_TABLA = {"n": "#", "titulo": "TÍTULO", "album": "CARPETA",
+                 "fecha": "AGREGADO", "dur": "DURACIÓN"}
+# El título arranca chico y es la única columna que se estira: así
+# las demás (carpeta, agregado, duración) siempre entran enteras.
+ANCHOS_TABLA = {"n": 34, "titulo": 120, "album": 92, "fecha": 86, "dur": 70}
 
 
 def _panel_vivo():
@@ -677,12 +776,23 @@ def _estilo_tablas():
         estilo = getattr(E, "_estilo_scrollbar", None)
         if estilo is None:
             return
-        estilo.configure("Musica.Treeview", background="#151a24",
-                         fieldbackground="#151a24", foreground="white",
-                         rowheight=24, borderwidth=0)
-        estilo.configure("Musica.Treeview.Heading", background="#1b2230",
-                         foreground="#8fa0bd", font=(E.FUENTE_UI, 9, "bold"))
-        estilo.map("Musica.Treeview", background=[("selected", "#2f3a4d")],
+        fondo = COLOR_FONDO_TABLA
+        # bordercolor/lightcolor/darkcolor del tema "clam" eran los
+        # bordes blancos alrededor de las tablas y entre encabezados.
+        estilo.configure("Musica.Treeview", background=fondo,
+                         fieldbackground=fondo, foreground="#e3e8f0",
+                         rowheight=26, borderwidth=0, relief="flat",
+                         bordercolor=fondo, lightcolor=fondo, darkcolor=fondo,
+                         font=(E.FUENTE_UI, 9))
+        estilo.layout("Musica.Treeview", [("Treeview.treearea", {"sticky": "nswe"})])
+        estilo.configure("Musica.Treeview.Heading", background=fondo,
+                         foreground=COLOR_TEXTO_TENUE, font=(E.FUENTE_UI, 8, "bold"),
+                         relief="flat", borderwidth=0, padding=(6, 5),
+                         bordercolor=fondo, lightcolor=fondo, darkcolor=fondo)
+        estilo.map("Musica.Treeview.Heading",
+                   background=[("active", "#12161e")],
+                   foreground=[("active", "white")])
+        estilo.map("Musica.Treeview", background=[("selected", "#2a4a7f")],
                    foreground=[("selected", "white")])
     except Exception:
         pass
@@ -696,11 +806,19 @@ def _crear_tabla(padre, compacta=False):
                         style="Musica.Treeview", selectmode="browse")
     for col in columnas:
         tree.heading(col, text=TITULOS_TABLA[col])
-        tree.column(col, width=ANCHOS_TABLA[col],
+        tree.column(col, width=ANCHOS_TABLA[col], minwidth=ANCHOS_TABLA[col],
                     stretch=(col == "titulo"),
                     anchor="w" if col == "titulo" else "center")
-    tree.tag_configure("sonando", background=COLOR_FILA_SONANDO)
+    tree.tag_configure("alterna", background=COLOR_FILA_ALTERNA)
+    tree.tag_configure("sonando", background=COLOR_FILA_SONANDO, foreground="white")
     return tree
+
+
+def _etiquetas_fila(i, sonando=False):
+    """Filas alternadas (más fáciles de seguir con la vista) y la que
+    suena resaltada."""
+    etiquetas = ("alterna",) if i % 2 else ()
+    return etiquetas + (("sonando",) if sonando else ())
 
 
 def _filas_tabla(tree, rels, compacta=False):
@@ -713,11 +831,11 @@ def _filas_tabla(tree, rels, compacta=False):
     for i, rel in enumerate(rels):
         try:
             if compacta:
-                tree.insert("", "end", iid=str(i), values=(
+                tree.insert("", "end", iid=str(i), tags=_etiquetas_fila(i), values=(
                     i + 1, _titulo_rel(rel), mod_musica.album_de_rel(rel)))
             else:
                 dur = mod_musica.duracion_cacheada(rel)
-                tree.insert("", "end", iid=str(i), values=(
+                tree.insert("", "end", iid=str(i), tags=_etiquetas_fila(i), values=(
                     i + 1, _titulo_rel(rel), mod_musica.album_de_rel(rel),
                     mod_musica.fecha_de_archivo(mod_musica.ruta_absoluta(rel)),
                     mod_musica.formatear_ms(dur) if dur else "--:--"))
@@ -750,12 +868,13 @@ def _pintar_tabs(biblioteca):
              else len(biblioteca.get(nombre, [])))
         boton = tk.Button(
             _p["marco_tabs"], text=f"{nombre} ({n})",
-            bg=("#3b4a63" if nombre == _p["tab"] else "#242d3d"), fg="white",
-            activebackground="#2f3a4d", activeforeground="white",
-            relief="flat", bd=0, font=(E.FUENTE_UI, 9, "bold"), cursor="hand2",
+            bg=E.color_barra_titulo(), fg=COLOR_TEXTO_TENUE,
+            activebackground=COLOR_BOTON_HOVER, activeforeground="white",
+            relief="flat", bd=0, padx=10, pady=3,
+            font=(E.FUENTE_UI, 9, "bold"), cursor="hand2",
             command=lambda t=nombre: _elegir_tab(t),
         )
-        boton.pack(side="left", padx=2)
+        boton.pack(side="left", padx=(0, 4))
         # Doble clic en la pestaña = suena toda la carpeta desde el
         # inicio, sin mover nada a la playlist actual.
         boton.bind("<Double-Button-1>",
@@ -911,7 +1030,7 @@ def _pintar_tabla_playlist():
 def _marcar_fuente():
     """Pinta qué fuente suena: la pestaña de la carpeta con fondo de
     acento (verde/azul según diseño), o la cabecera de la playlist.
-    La pestaña seleccionada (navegación) lleva #3b4a63."""
+    La pestaña seleccionada (navegación) lleva #2c3749."""
     try:
         fuente = _p.get("fuente")
         fuente_tab = _p.get("fuente_tab")
@@ -925,20 +1044,22 @@ def _marcar_fuente():
                 if not base:
                     continue
                 if fuente == "carpeta" and base == fuente_tab:
-                    w.config(bg=E.color_acento(), fg="#0c111b")
+                    # La carpeta que está sonando.
+                    w.config(bg=E.color_acento(), fg="white")
                 elif base == _p.get("tab"):
-                    w.config(bg="#3b4a63", fg="white")
+                    # La pestaña que se está mirando.
+                    w.config(bg="#2c3749", fg="white")
                 else:
-                    w.config(bg="#242d3d", fg="white")
+                    w.config(bg=E.color_barra_titulo(), fg=COLOR_TEXTO_TENUE)
     except Exception:
         pass
     try:
         titulo = _p.get("titulo_playlist")
         if titulo is not None:
             if _p.get("fuente") == "playlist":
-                titulo.config(bg=E.color_acento(), fg="#0c111b")
+                titulo.config(fg=C.MOD_ACENTO_CLARO, text="▶  PLAYLIST ACTUAL · SONANDO")
             else:
-                titulo.config(bg=E.color_barra_titulo(), fg="white")
+                titulo.config(fg=COLOR_TEXTO_TENUE, text="PLAYLIST ACTUAL")
     except Exception:
         pass
 
@@ -959,12 +1080,13 @@ def _resaltar_actual():
             rels = _p.get(clave, [])
             for iid in arbol.get_children():
                 try:
-                    arbol.item(iid, tags=())
+                    arbol.item(iid, tags=_etiquetas_fila(int(iid)))
                 except Exception:
                     pass
             if actual and actual in rels:
                 try:
-                    arbol.item(str(rels.index(actual)), tags=("sonando",))
+                    k = rels.index(actual)
+                    arbol.item(str(k), tags=_etiquetas_fila(k, sonando=True))
                 except Exception:
                     pass
         except Exception:
@@ -1419,33 +1541,41 @@ def _construir_panel():
     tk.Frame(marco, bg=E.color_acento(), height=2).pack(side="top", fill="x")
 
     fila_busqueda = tk.Frame(marco, bg=E.color_barra_titulo())
-    fila_busqueda.pack(side="top", fill="x", padx=8, pady=(6, 4))
+    fila_busqueda.pack(side="top", fill="x", padx=10, pady=(8, 6))
+    # Caja de búsqueda: icono y texto dentro del mismo recuadro.
+    caja_busqueda = tk.Frame(fila_busqueda, bg=COLOR_FONDO_TABLA,
+                             highlightthickness=1, highlightbackground="#252c39",
+                             highlightcolor=E.color_acento())
+    caja_busqueda.pack(side="left", fill="x", expand=True)
     _foto_buscar = _icono_barra("menu_barra_buscar.svg")
     if _foto_buscar is None:
-        tk.Label(fila_busqueda, text="🔍", bg=E.color_barra_titulo(), fg="#8fa0bd",
-                 font=(E.FUENTE_UI, 10)).pack(side="left")
+        tk.Label(caja_busqueda, text="🔍", bg=COLOR_FONDO_TABLA, fg="#8fa0bd",
+                 font=(E.FUENTE_UI, 10)).pack(side="left", padx=(8, 2))
     else:
-        tk.Label(fila_busqueda, image=_foto_buscar, bg=E.color_barra_titulo()).pack(
-            side="left", padx=(0, 4))
+        tk.Label(caja_busqueda, image=_foto_buscar, bg=COLOR_FONDO_TABLA).pack(
+            side="left", padx=(8, 2))
     _p["entrada_busqueda"] = tk.Entry(
-        fila_busqueda, bg="#1b2230", fg="white", insertbackground="white",
-        relief="flat", highlightthickness=1, highlightbackground="#2b3548",
-        font=(E.FUENTE_UI, 10),
+        caja_busqueda, bg=COLOR_FONDO_TABLA, fg="white", insertbackground="white",
+        relief="flat", highlightthickness=0, font=(E.FUENTE_UI, 10),
     )
-    _p["entrada_busqueda"].pack(side="left", fill="x", expand=True, ipady=3)
+    _p["entrada_busqueda"].pack(side="left", fill="x", expand=True, ipady=5, padx=(2, 8))
+    _p["entrada_busqueda"].bind(
+        "<FocusIn>", lambda e: caja_busqueda.config(highlightbackground=E.color_acento()))
+    _p["entrada_busqueda"].bind(
+        "<FocusOut>", lambda e: caja_busqueda.config(highlightbackground="#252c39"))
     _p["entrada_busqueda"].bind("<KeyRelease>", _al_buscar_panel)
     _boton_icono(fila_busqueda, "menu_barra_actualizar.svg", "↻", _recargar_panel)
 
     _p["marco_tabs"] = tk.Frame(marco, bg=E.color_barra_titulo())
-    _p["marco_tabs"].pack(side="top", fill="x", padx=8, pady=(0, 4))
+    _p["marco_tabs"].pack(side="top", fill="x", padx=10, pady=(0, 8))
 
     cuerpo = tk.Frame(marco, bg=E.color_barra_titulo())
-    cuerpo.pack(side="top", fill="both", expand=True, padx=8, pady=(0, 8))
+    cuerpo.pack(side="top", fill="both", expand=True, padx=10, pady=(0, 8))
 
     # Divisor movible entre playlist y biblioteca (se arrastra a
     # gusto como el divisor principal de la ventana).
-    divisor = tk.PanedWindow(cuerpo, orient="horizontal", bg="#1b2230",
-                             sashwidth=8, sashrelief="flat", bd=0,
+    divisor = tk.PanedWindow(cuerpo, orient="horizontal", bg=E.color_barra_titulo(),
+                             sashwidth=10, sashrelief="flat", bd=0,
                              opaqueresize=True)
     divisor.pack(fill="both", expand=True)
     _p["divisor"] = divisor
@@ -1454,16 +1584,19 @@ def _construir_panel():
     divisor.add(col_izq, minsize=200, stretch="always")
     cab_pls = tk.Frame(col_izq, bg=E.color_barra_titulo())
     cab_pls.pack(fill="x")
-    _p["titulo_playlist"] = tk.Label(cab_pls, text="▶ Playlist actual",
+    _p["titulo_playlist"] = tk.Label(cab_pls, text="PLAYLIST ACTUAL",
                                      bg=E.color_barra_titulo(),
-                                     fg="white", font=(E.FUENTE_UI, 9, "bold"), anchor="w")
+                                     fg=COLOR_TEXTO_TENUE, font=(E.FUENTE_UI, 8, "bold"),
+                                     anchor="w", pady=4)
     _p["titulo_playlist"].pack(side="left", fill="x", expand=True)
-    tk.Button(
-        cab_pls, text="⇄ Fuente", bg="#242d3d", fg="white",
-        activebackground="#2f3a4d", activeforeground="white",
+    _boton_fuente = tk.Button(
+        cab_pls, text="⇄  Cambiar", bg="#252c39", fg="white", padx=8,
+        activebackground=COLOR_BOTON_HOVER, activeforeground="white",
         relief="flat", bd=0, font=(E.FUENTE_UI, 8, "bold"), cursor="hand2",
         command=_alternar_fuente,
-    ).pack(side="right")
+    )
+    _boton_fuente.pack(side="right", pady=2)
+    _con_hover(_boton_fuente, "#252c39")
     marco_tree_pls = tk.Frame(col_izq, bg=E.color_barra_titulo())
     marco_tree_pls.pack(fill="both", expand=True)
     _p["tree_playlist"] = _crear_tabla(marco_tree_pls, compacta=True)
@@ -1473,8 +1606,9 @@ def _construir_panel():
 
     col_der = tk.Frame(divisor, bg=E.color_barra_titulo())
     divisor.add(col_der, minsize=260, stretch="always")
-    tk.Label(col_der, text="Biblioteca", bg=E.color_barra_titulo(),
-             fg="white", font=(E.FUENTE_UI, 9, "bold"), anchor="w").pack(fill="x")
+    tk.Label(col_der, text="BIBLIOTECA", bg=E.color_barra_titulo(),
+             fg=COLOR_TEXTO_TENUE, font=(E.FUENTE_UI, 8, "bold"), anchor="w",
+             pady=4).pack(fill="x", pady=(0, 2))
     marco_tree_bib = tk.Frame(col_der, bg=E.color_barra_titulo())
     marco_tree_bib.pack(fill="both", expand=True)
     _p["tree_biblio"] = _crear_tabla(marco_tree_bib)

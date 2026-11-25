@@ -25,10 +25,10 @@ from consola_obs.audio import prueba_local as mod_prueba_local
 from consola_obs.ui import medidores as mod_ui_medidores
 
 
-COLOR_TARJETA = "#1a2130"
-COLOR_BORDE = "#2b3548"
+COLOR_TARJETA = "#0f131c"
+COLOR_BORDE = "#202735"
 COLOR_AYUDA = "#8fa0bd"
-COLOR_INTERRUPTOR_APAGADO = "#3a4358"
+COLOR_INTERRUPTOR_APAGADO = "#2b3241"
 # Ancho de la barra de volumen y del medidor (iguales para que la
 # escala quede alineada).
 ANCHO_BARRAS = 380
@@ -148,7 +148,7 @@ def _seccion(marco, texto):
     contenedor.pack(fill="x", padx=16, pady=(14, 4))
     tk.Label(contenedor, text=texto, bg=C.COLOR_MENU_FONDO, fg=C.COLOR_MENU_TITULO,
              font=(E.FUENTE_UI, 8, "bold")).pack(side="left")
-    tk.Frame(contenedor, bg="#232c3d", height=1).pack(
+    tk.Frame(contenedor, bg="#141a23", height=1).pack(
         side="left", fill="x", expand=True, padx=(10, 0), pady=(6, 0))
 
 

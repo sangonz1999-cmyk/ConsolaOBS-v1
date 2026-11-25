@@ -536,6 +536,11 @@ def orden_visible_fuentes():
             visibles = sorted(visibles, key=_clave)
         except Exception:
             pass
+    if not getattr(E, "mostrar_inactivas", True):
+        # Sólo se sacan las que están en gris por no estar en la escena
+        # al aire o por estar muteadas; las ocultas tienen su propio
+        # interruptor (más abajo).
+        visibles = [n for n in visibles if not _es_inactiva(n)]
     try:
         mostrar = bool(getattr(E, "mostrar_ocultas", True))
     except Exception:
@@ -543,6 +548,19 @@ def orden_visible_fuentes():
     if mostrar:
         visibles = visibles + [n for n in ocult_lista]
     return visibles
+
+
+def _es_inactiva(nombre):
+    """True si la tarjeta se ve en gris por estar muteada o fuera de la
+    escena al aire (las ocultas no cuentan: tienen su propio estado).
+    Una fuente sin tarjeta todavía no se considera inactiva."""
+    try:
+        widgets = E.fuentes.get(nombre)
+        if not widgets or widgets.get("oculta"):
+            return False
+        return bool(widgets.get("atenuado"))
+    except Exception:
+        return False
 
 
 def _guardar_orden_fuentes():
@@ -566,6 +584,7 @@ def _guardar_orden_fuentes():
         mod_configuracion.guardar_config_interfaz({
             "orden_fuentes_criterios": list(getattr(E, "orden_fuentes_criterios", []) or []),
             "mostrar_ocultas": bool(getattr(E, "mostrar_ocultas", True)),
+            "mostrar_inactivas": bool(getattr(E, "mostrar_inactivas", True)),
             "fuentes_ocultas": sorted(getattr(E, "fuentes_ocultas", set()) or set()),
             "fuentes_ocultas_previo": previo_limpio,
         })
@@ -595,6 +614,15 @@ def limpiar_criterios_orden_fuentes():
     """Vuelve al orden manual (drag & drop puro)."""
     try:
         E.orden_fuentes_criterios = []
+        _guardar_orden_fuentes()
+        _reubicar_fuentes()
+    except Exception:
+        pass
+
+
+def _alternar_mostrar_inactivas():
+    try:
+        E.mostrar_inactivas = not bool(getattr(E, "mostrar_inactivas", True))
         _guardar_orden_fuentes()
         _reubicar_fuentes()
     except Exception:
@@ -668,7 +696,7 @@ def ocultar_fuente(nombre):
                 widgets["monitor"], color_nuevo=(
                     mod_ui_dibujo._cuadrado_monitor("OBS_MONITORING_TYPE_NONE")
                     if E.es_moderna()
-                    else C.COLORES_MONITOREO.get("OBS_MONITORING_TYPE_NONE", "#394151")))
+                    else C.COLORES_MONITOREO.get("OBS_MONITORING_TYPE_NONE", "#2a303c")))
         except Exception:
             pass
         try:
@@ -732,7 +760,7 @@ def _reforzar_oculta_en_obs(nombre):
                 widgets["monitor"], color_nuevo=(
                     mod_ui_dibujo._cuadrado_monitor("OBS_MONITORING_TYPE_NONE")
                     if E.es_moderna()
-                    else C.COLORES_MONITOREO.get("OBS_MONITORING_TYPE_NONE", "#394151")))
+                    else C.COLORES_MONITOREO.get("OBS_MONITORING_TYPE_NONE", "#2a303c")))
         except Exception:
             pass
         try:
@@ -837,7 +865,7 @@ def _sincronizar_tras_mostrar(nombre):
             mod_ui_dibujo._actualizar_boton_circular(
                 widgets["monitor"], color_nuevo=(
                     mod_ui_dibujo._cuadrado_monitor(tipo) if E.es_moderna()
-                    else C.COLORES_MONITOREO.get(tipo, "#394151")))
+                    else C.COLORES_MONITOREO.get(tipo, "#2a303c")))
         except Exception:
             pass
         _actualizar_estado_gris(nombre)
@@ -865,7 +893,9 @@ def _reubicar_si_hay_criterio():
     reacomodo sale barato si la clave no cambió, llamar de más no
     cuesta. Siempre por after(0): vale desde cualquier hilo."""
     try:
-        if not _criterios_orden_activos():
+        # También hay que reubicar si las inactivas están ocultas: una
+        # fuente que se mutea o sale de escena desaparece (o vuelve).
+        if not _criterios_orden_activos() and getattr(E, "mostrar_inactivas", True):
             return
         try:
             E.ventana.after(0, _reubicar_fuentes)
@@ -937,7 +967,7 @@ def _refrescar_titulo_escena():
             coleccion = str(getattr(E, "coleccion_actual", "") or "")
         except Exception:
             coleccion = ""
-        base = "FUENTES DE AUDIO   ·   arrastrá para mover el panel"
+        base = "FUENTES DE AUDIO"
         if escena:
             base += f"   ·   🎬 {escena}"
         if coleccion:
@@ -963,7 +993,9 @@ def _items_menu_orden_fuentes():
     except Exception:
         mostrar = True
     toggle = ("Mostrar fuentes ocultas", mostrar, _alternar_mostrar_ocultas)
-    return checks, toggle
+    toggle_inactivas = ("Mostrar fuentes inactivas (grises)",
+                        bool(getattr(E, "mostrar_inactivas", True)), _alternar_mostrar_inactivas)
+    return checks, toggle, toggle_inactivas
 
 
 def _icono_check_menu(marcada):
@@ -981,7 +1013,7 @@ def _abrir_menu_orden_fuentes(event=None):
     if event is None:
         return
     try:
-        checks, toggle = _items_menu_orden_fuentes()
+        checks, toggle, toggle_inactivas = _items_menu_orden_fuentes()
     except Exception:
         return
 
@@ -995,6 +1027,7 @@ def _abrir_menu_orden_fuentes(event=None):
         m.item(None, "↩ Orden manual", "↩ Orden manual",
                limpiar_criterios_orden_fuentes)
         m.separador()
+        _check(toggle_inactivas[0], toggle_inactivas[1], toggle_inactivas[2])
         _check(toggle[0], toggle[1], toggle[2])
 
     menu_moderno.abrir(event, _construir)
@@ -1016,19 +1049,12 @@ def _reajustar_fuente_nombre_tarjeta(nombre, ancho_disponible):
     alto_cabecera_base = widgets.get("alto_cabecera_base", 26)
     ancho_texto = max(70, ancho_disponible)
 
-    tam, ancho_wrap_texto, lineas_nombre = _ajustar_texto_tarjeta(
-        nombre_visible, E.FUENTE_TITULO, tam_max, ancho_texto, tam_min
-    )
-    if lineas_nombre >= 3:
-        tam, ancho_wrap_texto, texto_mostrado = _titulo_en_caja_fija(
-            nombre_visible, tam, ancho_texto)
-    else:
-        texto_mostrado = nombre_visible
+    tam, texto_mostrado = _nombre_para_cabecera(nombre_visible, tam_max, ancho_texto)
 
     cabecera_canal = widgets["cabecera"]
     fuente_nueva = (E.FUENTE_TITULO, tam, "bold")
-    cabecera_canal.itemconfig(widgets["id_texto_nombre"], font=fuente_nueva, width=ancho_wrap_texto, text=texto_mostrado)
-    cabecera_canal.itemconfig(widgets["id_texto_sombra"], font=fuente_nueva, width=ancho_wrap_texto, text=texto_mostrado)
+    cabecera_canal.itemconfig(widgets["id_texto_nombre"], font=fuente_nueva, width=0, text=texto_mostrado)
+    cabecera_canal.itemconfig(widgets["id_texto_sombra"], font=fuente_nueva, width=0, text=texto_mostrado)
 
     alto_cabecera = alto_cabecera_base
     if int(cabecera_canal.cget("height")) != int(alto_cabecera):
@@ -1061,7 +1087,7 @@ def _obtener_separador_filtros():
         etiqueta.pack(side="left", padx=(6, 8))
         # Gris oscuro a propósito: el divisor marca sin gritar (nada de
         # acento brillante).
-        linea = tk.Frame(sep, bg="#394151", height=2)
+        linea = tk.Frame(sep, bg="#2a303c", height=2)
         linea.pack(side="left", fill="x", expand=True, padx=(0, 6), pady=8)
         sep.etiqueta_divisor = etiqueta
         sep.linea_divisor = linea
@@ -1094,7 +1120,7 @@ def _acomodar_divisor_grupo(fila_divisor, columnas, texto="↑ GRUPO"):
         try:
             sep.config(bg=E.color_fondo_panel())
             sep.etiqueta_divisor.config(bg=E.color_fondo_panel(), text=texto)
-            sep.linea_divisor.config(bg="#394151")
+            sep.linea_divisor.config(bg="#2a303c")
         except Exception:
             pass
         try:
@@ -1318,6 +1344,50 @@ def _envolver_texto_por_ancho(texto, fuente, ancho_max):
     return lineas
 
 
+def _color_db(inactiva, silencio):
+    """Color del texto de dB: tenue si la tarjeta está inactiva."""
+    if E.es_moderna():
+        if inactiva:
+            return "#4f596b"
+        return C.MOD_APAGADO if silencio else C.MOD_TEXTO
+    return "#828da6" if silencio else "#2fd693"
+
+
+def _colores_tarjeta_moderna(color_etiqueta, apagada=False):
+    """(cabecera, cuerpo, línea, texto) de una tarjeta del tema Moderna.
+    El cuerpo es siempre neutro y oscuro; el color de la etiqueta sólo
+    tiñe un poco la cabecera y marca la línea de acento (antes pintaba la
+    tarjeta entera y quedaba chillón)."""
+    # Activa: un poco más clara y con contraste; así se distingue a
+    # simple vista de las apagadas.
+    base_cabecera = "#2a3240"
+    if color_etiqueta:
+        tinte = mod_ui_dibujo._desaturar_color(color_etiqueta)
+        cabecera = mod_ui_dibujo._mezclar_hex(base_cabecera, tinte, 0.26)
+    else:
+        cabecera = base_cabecera
+    cuerpo, linea, texto = "#212835", C.MOD_FONDO, C.MOD_TEXTO
+    if apagada:
+        # Inactiva: casi se funde con el fondo, sin tinte de color y con
+        # el texto muy tenue.
+        cabecera = mod_ui_dibujo._mezclar_hex(base_cabecera, C.MOD_FONDO, 0.78)
+        cuerpo = mod_ui_dibujo._mezclar_hex(cuerpo, C.MOD_FONDO, 0.72)
+        linea = cuerpo
+        texto = "#5a6477"
+    return cabecera, cuerpo, linea, texto
+
+
+def _nombre_para_cabecera(nombre_visible, tam_max, ancho_texto):
+    """Tamaño y texto del nombre en la cabecera de la tarjeta: hasta 2
+    renglones, cortando sólo en espacios, "_", "-" o "."; la letra baja
+    como mucho 2 puntos y, si igual no entra, termina en "…". Antes se
+    achicaba hasta 5 puntos (ilegible) y Tk cortaba palabras por la
+    mitad. Devuelve (tamaño, texto con los saltos ya puestos)."""
+    return mod_utilidades.nombre_que_entra(
+        nombre_visible, E.FUENTE_TITULO, tam_max, max(50, ancho_texto - 4),
+        max_renglones=2, achique_max=2, tam_minimo=8)
+
+
 def _ajustar_texto_tarjeta(texto, familia, tam_max, ancho_max, tam_min=8, max_lineas=2, peso="bold"):
     """Decide con qué tamaño de letra y si hace falta envolver el nombre
     de una fuente para que entre en el ancho disponible. Devuelve
@@ -1436,18 +1506,10 @@ def crear_fader_fuente(nombre, vol_db, muted, tipo_monitor, nombre_visible=None)
 
     color_etiqueta = E.colores_fuentes.get(nombre)
     if E.es_moderna():
-        if color_etiqueta:
-            _base_suave = mod_ui_dibujo._desaturar_color(color_etiqueta)
-            color_cabecera_base = _base_suave
-            color_cuerpo = mod_ui_dibujo._oscurecer_color_pct(_base_suave, 0.50)
-            color_meta = mod_ui_dibujo._oscurecer_color_pct(_base_suave, 0.35)
-        else:
-            color_cabecera_base = C.MOD_CABECERA
-            color_cuerpo = C.MOD_TARJETA
-            color_meta = C.MOD_FONDO
+        color_cabecera_base, color_cuerpo, color_meta, _ = _colores_tarjeta_moderna(color_etiqueta)
     else:
-        color_cabecera_base = color_etiqueta or "#3d4d66"
-        color_cuerpo = mod_ui_dibujo._oscurecer_color_pct(color_etiqueta, 0.42) if color_etiqueta else "#202633"
+        color_cabecera_base = color_etiqueta or "#2d394b"
+        color_cuerpo = mod_ui_dibujo._oscurecer_color_pct(color_etiqueta, 0.42) if color_etiqueta else "#13161e"
         color_meta = mod_ui_dibujo._oscurecer_color_pct(color_etiqueta, 0.30) if color_etiqueta else "#141a26"
 
     es_principal_inicial = nombre in E.fuentes_principales
@@ -1490,9 +1552,8 @@ def crear_fader_fuente(nombre, vol_db, muted, tipo_monitor, nombre_visible=None)
     # se intenta en una sola línea, después envolviendo por palabra (sin
     # cortar a mitad de palabra), y recién si ni así entra se lo achica
     # (ver _ajustar_texto_tarjeta).
-    fuente_nombre_tam, ancho_wrap_texto, lineas_nombre = _ajustar_texto_tarjeta(
-        nombre_visible, E.FUENTE_TITULO, fuente_nombre_tam_max, ancho_texto, fuente_nombre_tam_min
-    )
+    fuente_nombre_tam, texto_mostrado = _nombre_para_cabecera(
+        nombre_visible, fuente_nombre_tam_max, ancho_texto)
 
     # La cabecera mide SIEMPRE lo mismo (lugar para 2 renglones al
     # tamaño máximo): el título se adapta a la caja —achicándose y, si
@@ -1501,11 +1562,6 @@ def crear_fader_fuente(nombre, vol_db, muted, tipo_monitor, nombre_visible=None)
     # quedan alineadas sin importar cuán largo sea cada nombre.
     _fuente_medicion = tkfont.Font(family=E.FUENTE_TITULO, size=fuente_nombre_tam_max, weight="bold")
     alto_cabecera_base = max(26, _fuente_medicion.metrics("linespace") * 2 + 16)
-    if lineas_nombre >= 3:
-        fuente_nombre_tam, ancho_wrap_texto, texto_mostrado = _titulo_en_caja_fija(
-            nombre_visible, fuente_nombre_tam, ancho_texto)
-    else:
-        texto_mostrado = nombre_visible
     alto_cabecera = alto_cabecera_base
     cabecera_canal = tk.Canvas(contenedor, height=alto_cabecera, highlightthickness=0, bg=color_cabecera_base, cursor="fleur")
     cabecera_canal.pack(fill="x")
@@ -1515,12 +1571,16 @@ def crear_fader_fuente(nombre, vol_db, muted, tipo_monitor, nombre_visible=None)
     id_texto_sombra = cabecera_canal.create_text(
         0, 0, text=texto_mostrado, fill=mod_ui_dibujo._oscurecer_color(color_cabecera_base, 70),
         font=(E.FUENTE_TITULO, fuente_nombre_tam, "bold"),
-        width=ancho_wrap_texto, justify="center", tags=("texto_sombra",)
+        width=0, justify="center", tags=("texto_sombra",),
+        # La sombra corrida 1 px hacía ver el nombre borroso sobre la
+        # cabecera clara: queda oculta (se conserva el ítem porque otras
+        # partes le cambian el color).
+        state="hidden"
     )
     id_texto_nombre = cabecera_canal.create_text(
         0, 0, text=texto_mostrado, fill="white",
         font=(E.FUENTE_TITULO, fuente_nombre_tam, "bold"),
-        width=ancho_wrap_texto, justify="center", tags=("texto_nombre",)
+        width=0, justify="center", tags=("texto_nombre",)
     )
 
     def _redibujar_gradiente_cabecera_fuente(event=None, cv=cabecera_canal, id_sombra=id_texto_sombra, id_nombre=id_texto_nombre):
@@ -1632,11 +1692,13 @@ def crear_fader_fuente(nombre, vol_db, muted, tipo_monitor, nombre_visible=None)
         # la tarjeta se vuelve al tamaño chico.
         tam_marcas_db = 7
         _f_marcas = tkfont.Font(family=E.FUENTE_UI, size=tam_marcas_db)
-        ancho_marcas = max(_f_marcas.measure(str(m)) for m in mod_ui_medidores.MARCAS_DB_OBS) + 5
+        # Sin signo menos (como OBS): así los números entran a 7 pt
+        # también en las tarjetas chicas (antes bajaban a 6 y no se leían).
+        ancho_marcas = max(_f_marcas.measure(str(abs(m))) for m in mod_ui_medidores.MARCAS_DB_OBS) + 9
         if ancho_barra_vu + ancho_marcas + 4 + _FaderOBS.ANCHO > ancho_contenedor - 6:
             tam_marcas_db = 6
             _f_marcas = tkfont.Font(family=E.FUENTE_UI, size=tam_marcas_db)
-            ancho_marcas = max(_f_marcas.measure(str(m)) for m in mod_ui_medidores.MARCAS_DB_OBS) + 5
+            ancho_marcas = max(_f_marcas.measure(str(abs(m))) for m in mod_ui_medidores.MARCAS_DB_OBS) + 9
         margen_marcas_db = math.ceil(_f_marcas.metrics("linespace") / 2) + 1
         # Desplazamiento superior del medidor: lugar para la etiqueta
         # "0" más 7px para que la barra arranque a la misma altura que
@@ -1673,7 +1735,8 @@ def crear_fader_fuente(nombre, vol_db, muted, tipo_monitor, nombre_visible=None)
                 ancho_barra_vu, y, ancho_barra_vu + 4, y,
                 fill=C.MOD_MARCA_DB, width=1)
         vu_canvas.create_text(
-            ancho_barra_vu + (6 if E.es_moderna() else 3), y, text=str(marca),
+            ancho_barra_vu + (6 if E.es_moderna() else 3), y,
+            text=str(abs(marca)) if E.es_moderna() else str(marca),
             fill=color_marcas, font=(E.FUENTE_UI, tam_marcas_db if E.es_moderna() else 6),
             anchor="w"
         )
@@ -1729,7 +1792,7 @@ def crear_fader_fuente(nombre, vol_db, muted, tipo_monitor, nombre_visible=None)
             width=14,
             sliderlength=20,
             showvalue=False,
-            bg="#2a3243",
+            bg="#181d27",
             fg="white",
             troughcolor="#141a26",
             highlightthickness=0,
@@ -1776,7 +1839,7 @@ def crear_fader_fuente(nombre, vol_db, muted, tipo_monitor, nombre_visible=None)
             "🔇" if muted else "🔊",
             medida_icono["diametro_boton"],
             medida_icono["fuente_boton"],
-            "#ff5567" if muted else "#394151",
+            "#ff5567" if muted else "#2a303c",
             lambda: cambiar_mute(nombre)
         )
         boton_mute.pack(side="left", padx=6)
@@ -1786,7 +1849,7 @@ def crear_fader_fuente(nombre, vol_db, muted, tipo_monitor, nombre_visible=None)
             "🎧",
             medida_icono["diametro_boton"],
             medida_icono["fuente_boton"],
-            C.COLORES_MONITOREO.get(tipo_monitor, "#394151"),
+            C.COLORES_MONITOREO.get(tipo_monitor, "#2a303c"),
             lambda: cambiar_monitor(nombre)
         )
         boton_monitor.pack(side="left", padx=6)
@@ -1915,29 +1978,25 @@ def _actualizar_estado_gris(nombre):
         color_texto = "#6b7385"
         color_cuerpo = "#0a0b0f"
         color_meta = "#0a0b0f"
+    elif atenuado and E.es_moderna():
+        # Apagada (fuera de escena o muteada): la misma tarjeta, más
+        # hundida y con el texto tenue.
+        color_cabecera, color_cuerpo, color_meta, color_texto = _colores_tarjeta_moderna(
+            color_etiqueta, apagada=True)
     elif atenuado:
         # Fase 4: gris CALCULADO desde la etiqueta (mismo tono
         # desaturado), no un gris fijo. Sin etiqueta, el fijo.
         base_gris = mod_ui_dibujo._gris_apagado_de(color_etiqueta)
         color_cabecera = base_gris
-        color_texto = "#202633"
+        color_texto = "#13161e"
         color_cuerpo = mod_ui_dibujo._oscurecer_color_pct(base_gris, 0.42)
         color_meta = mod_ui_dibujo._oscurecer_color_pct(base_gris, 0.30)
     elif E.es_moderna():
-        if color_etiqueta:
-            _base_suave = mod_ui_dibujo._desaturar_color(color_etiqueta)
-            color_cabecera = _base_suave
-            color_cuerpo = mod_ui_dibujo._oscurecer_color_pct(_base_suave, 0.50)
-            color_meta = mod_ui_dibujo._oscurecer_color_pct(_base_suave, 0.35)
-        else:
-            color_cabecera = C.MOD_CABECERA
-            color_cuerpo = C.MOD_TARJETA
-            color_meta = C.MOD_FONDO
-        color_texto = C.MOD_TEXTO
+        color_cabecera, color_cuerpo, color_meta, color_texto = _colores_tarjeta_moderna(color_etiqueta)
     else:
-        color_cabecera = color_etiqueta or "#3d4d66"
+        color_cabecera = color_etiqueta or "#2d394b"
         color_texto = "white"
-        color_cuerpo = mod_ui_dibujo._oscurecer_color_pct(color_etiqueta, 0.42) if color_etiqueta else "#202633"
+        color_cuerpo = mod_ui_dibujo._oscurecer_color_pct(color_etiqueta, 0.42) if color_etiqueta else "#13161e"
         color_meta = mod_ui_dibujo._oscurecer_color_pct(color_etiqueta, 0.30) if color_etiqueta else "#141a26"
 
     widgets["cabecera"].config(bg=color_cabecera)
@@ -1949,13 +2008,22 @@ def _actualizar_estado_gris(nombre):
         if isinstance(hijo, tk.Canvas):
             hijo.config(bg=color_cabecera)
 
+    if E.es_moderna():
+        # Borde fino: azul en las principales, un gris más claro en las
+        # que están en la escena al aire y casi invisible en el resto
+        # (antes: marco negro de 2 px y blanco de 2 px).
+        if es_principal:
+            borde, grosor = C.MOD_ACENTO, 2
+        elif atenuado:
+            borde, grosor = "#1f252e", 1
+        else:
+            borde, grosor = "#4a566c", 1
+    else:
+        borde = (C.COLOR_BORDE_PRINCIPAL if es_principal
+                 else ("#ffffff" if en_orden else "#0e1219"))
+        grosor = 3 if es_principal else 2
     widgets["contenedor"].config(
-        bg=color_cuerpo,
-        highlightbackground=(
-            (C.MOD_ACENTO if E.es_moderna() else C.COLOR_BORDE_PRINCIPAL) if es_principal
-            else ("#ffffff" if en_orden else "#0e1219")),
-        highlightthickness=(3 if es_principal else 2)
-    )
+        bg=color_cuerpo, highlightbackground=borde, highlightthickness=grosor)
     widgets["db"].config(bg=color_cuerpo)
     widgets["fila_vertical"].config(bg=color_cuerpo)
     widgets["fila_iconos"].config(bg=color_cuerpo)
@@ -1995,8 +2063,14 @@ def _actualizar_estado_gris(nombre):
 
     if oculta:
         widgets["fila_meta"].config(bg=color_meta)
+    elif E.es_moderna():
+        # La línea de acento bajo el nombre: del color de la etiqueta si
+        # tiene; apagada si la fuente está apagada.
+        acento_linea = E.colores_fuentes.get(nombre) or E.color_acento()
+        widgets["fila_meta"].config(
+            bg=mod_ui_dibujo._mezclar_hex(acento_linea, color_cuerpo, 0.65) if atenuado else acento_linea)
     else:
-        widgets["fila_meta"].config(bg=(E.color_acento() if E.es_moderna() else color_meta))
+        widgets["fila_meta"].config(bg=color_meta)
 
     # Insignia de oculta: mientras está, los dB se esconden y el ojo
     # va CENTRADO en su fila (antes quedaba superpuesto al texto,
@@ -2028,11 +2102,11 @@ def _actualizar_estado_gris(nombre):
                 if vol <= E.UMBRAL_SILENCIO:
                     widgets["db"].config(
                         text="SILENCIO",
-                        fg=C.MOD_APAGADO if E.es_moderna() else "#828da6")
+                        fg=_color_db(atenuado, True))
                 else:
                     widgets["db"].config(
                         text=f"{vol:.1f} dB",
-                        fg=C.MOD_TEXTO if E.es_moderna() else "#2fd693")
+                        fg=_color_db(atenuado, False))
     except Exception:
         pass
 
@@ -2278,9 +2352,9 @@ def sincronizar_fuente(nombre, vol_db, muted, tipo_monitor):
     # no se pisa con texto.
     if not widgets.get("oculta"):
         if vol_db <= E.UMBRAL_SILENCIO:
-            widgets["db"].config(text="SILENCIO", fg=C.MOD_APAGADO if E.es_moderna() else "#828da6")
+            widgets["db"].config(text="SILENCIO", fg=_color_db(widgets.get("atenuado"), True))
         else:
-            widgets["db"].config(text=f"{vol_db:.1f} dB", fg=C.MOD_TEXTO if E.es_moderna() else "#2fd693")
+            widgets["db"].config(text=f"{vol_db:.1f} dB", fg=_color_db(widgets.get("atenuado"), False))
 
     widgets["muted"] = muted
     mod_ui_dibujo._actualizar_boton_circular(
@@ -2293,7 +2367,7 @@ def sincronizar_fuente(nombre, vol_db, muted, tipo_monitor):
     mod_ui_dibujo._actualizar_boton_circular(
         widgets["monitor"],
         color_nuevo=(mod_ui_dibujo._cuadrado_monitor(widgets["tipo_monitor"]) if E.es_moderna()
-                     else C.COLORES_MONITOREO.get(widgets["tipo_monitor"], "#394151"))
+                     else C.COLORES_MONITOREO.get(widgets["tipo_monitor"], "#2a303c"))
     )
 
     _actualizar_estado_gris(nombre)
@@ -2343,7 +2417,7 @@ def _pintar_monitor(nombre, tipo):
     mod_ui_dibujo._actualizar_boton_circular(
         widgets["monitor"], color_nuevo=(
             mod_ui_dibujo._cuadrado_monitor(widgets["tipo_monitor"]) if E.es_moderna()
-            else C.COLORES_MONITOREO.get(widgets["tipo_monitor"], "#394151")))
+            else C.COLORES_MONITOREO.get(widgets["tipo_monitor"], "#2a303c")))
 
 
 def _pintar_volumen(nombre, vol_db, origen):
@@ -2371,9 +2445,9 @@ def _pintar_volumen(nombre, vol_db, origen):
     if widgets.get("oculta"):
         return
     if vol_db <= E.UMBRAL_SILENCIO:
-        widgets["db"].config(text="SILENCIO", fg=C.MOD_APAGADO if E.es_moderna() else "#828da6")
+        widgets["db"].config(text="SILENCIO", fg=_color_db(widgets.get("atenuado"), True))
     else:
-        widgets["db"].config(text=f"{vol_db:.1f} dB", fg=C.MOD_TEXTO if E.es_moderna() else "#2fd693")
+        widgets["db"].config(text=f"{vol_db:.1f} dB", fg=_color_db(widgets.get("atenuado"), False))
 
 
 def al_cambiar_fuente(nombre, cambios, origen):
@@ -3038,8 +3112,8 @@ def _mostrar_dialogo_permitidas(escenas, coleccion):
         except Exception:
             continue
     tk.Button(
-        win, text="CERRAR", bg="#242d3d", fg=C.COLOR_MENU_TEXTO,
-        activebackground="#2f3a4d", activeforeground="white",
+        win, text="CERRAR", bg="#151a23", fg=C.COLOR_MENU_TEXTO,
+        activebackground="#232b39", activeforeground="white",
         relief="flat", bd=0, pady=6, font=(E.FUENTE_UI, 9, "bold"),
         cursor="hand2", command=win.destroy,
     ).pack(fill="x", padx=14, pady=(8, 12))

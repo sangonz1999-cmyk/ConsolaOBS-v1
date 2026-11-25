@@ -14,6 +14,7 @@ from consola_obs import configuracion as mod_configuracion
 from consola_obs import utilidades as mod_utilidades
 from consola_obs.audio import reproduccion as mod_audio_reproduccion
 from consola_obs.ui import dibujo as mod_ui_dibujo
+from consola_obs.ui import pintura as mod_ui_pintura
 from consola_obs.ui import medidores as mod_ui_medidores
 from consola_obs.ui import menu_moderno as mod_menu_moderno
 from consola_obs.ui import ventana as mod_ui_ventana
@@ -517,6 +518,20 @@ def _geometria_cara_placa(ancho, alto):
     return (x0c, y0c, x1c, y1c), radio_cara
 
 
+def _geometria_cara_moderna(ancho, alto):
+    """Caja (x0, y0, x1, y1) y radio de la cara de un pad del tema
+    Moderna: el interior del borde de _placa_moderna_tk. Las fórmulas
+    son las mismas que usa esa placa (margen de 1 px, grosor de borde y
+    radio proporcionales al lado), así que la imagen calza justo."""
+    ancho, alto = max(24, int(ancho)), max(24, int(alto))
+    lado = min(ancho, alto)
+    radio_placa = max(3, round(lado * 0.07))
+    grosor = max(2, round(lado * 0.016))
+    x0 = y0 = 1 + grosor
+    x1, y1 = ancho - 1 - grosor, alto - 1 - grosor
+    return (x0, y0, x1, y1), max(1, radio_placa - grosor)
+
+
 def _redimensionar_para_entrar(imagen, ancho_obj, alto_obj, radio=None):
     """Estira la imagen para que ocupe EXACTAMENTE el tamaño del pad
     (mismo ancho y alto que el recuadro), sin dejar bordes vacíos y sin
@@ -664,77 +679,134 @@ def _limpiar_overlay_progreso():
     try:
         cv = ov.get("canvas")
         if cv is not None and cv.winfo_exists():
-            cv.delete(ov.get("id"))
+            for iid in ov.get("ids", ()):
+                cv.delete(iid)
     except Exception:
         pass
 
 
-def _imagen_barra_progreso(ancho_total, alto, radio, color_rgb, progreso):
-    """Foto RGBA de la barra de progreso SIEMPRE del tamaño de la cara:
-    relleno semitransparente con sus esquinas redondeadas, visible sólo
-    hasta el avance (el resto transparente). Así nunca se sale por las
-    puntas redondeadas ni se ve como una línea suelta al arrancar.
+FUENTE_TIEMPO_PAD = 7
+
+
+def _texto_restante(segundos):
+    segundos = max(0, int(round(segundos)))
+    return f"{segundos // 60}:{segundos % 60:02d}"
+
+
+def _imagen_barra_progreso(ancho_total, alto, radio, color_rgb, progreso, ancho_pastilla=0, alto_pastilla=0):
+    """Capa RGBA del tamaño de la cara del pad mientras suena:
+    - una franja oscura abajo con la barra de avance del color de la
+      etiqueta (antes era un velo semitransparente que tapaba toda la
+      imagen y se veía sucio);
+    - una pastilla oscura arriba a la derecha, detrás del tiempo que
+      falta (el texto lo pone Tk encima, nítido).
+    Se dibuja al cuádruple y se reduce para que los bordes queden lisos.
     None sin Pillow."""
     try:
         if not HAY_PILLOW:
             return None
+        S = 4
         W = max(1, int(round(ancho_total)))
         H = max(1, int(round(alto)))
-        r = max(1, min(int(radio), H // 2))
-        img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-        w = int(round(W * max(0.0, min(1.0, progreso))))
-        if w >= 2:
-            d = ImageDraw.Draw(img)
-            d.rounded_rectangle([0, 0, W - 1, H - 1], radius=r, fill=tuple(color_rgb) + (130,))
-            if w < W:
-                d.rectangle([w, 0, W - 1, H - 1], fill=(0, 0, 0, 0))
-        return ImageTk.PhotoImage(img)
+        img = Image.new("RGBA", (W * S, H * S), (0, 0, 0, 0))
+        d = ImageDraw.Draw(img)
+        # Sombra suave en la parte de abajo para que la barra se lea sobre
+        # cualquier imagen.
+        alto_sombra = int(H * 0.38) * S
+        for k in range(alto_sombra):
+            a = int(150 * (k / max(1, alto_sombra)) ** 1.6)
+            y = H * S - alto_sombra + k
+            d.line([(0, y), (W * S, y)], fill=(8, 10, 14, a))
+        # Pista + avance.
+        margen = 4 * S
+        grosor = max(4, round(H * 0.07)) * S
+        y1 = H * S - margen
+        y0 = y1 - grosor
+        d.rounded_rectangle([margen, y0, W * S - margen, y1], radius=grosor // 2,
+                            fill=(0, 0, 0, 170))
+        avance = margen + (W * S - 2 * margen) * max(0.0, min(1.0, progreso))
+        if avance - margen >= grosor:
+            d.rounded_rectangle([margen, y0, avance, y1], radius=grosor // 2,
+                                fill=tuple(color_rgb) + (255,))
+        # Pastilla del tiempo.
+        if ancho_pastilla and alto_pastilla:
+            x1 = W * S - 3 * S
+            x0 = x1 - ancho_pastilla * S
+            y0p = 3 * S
+            d.rounded_rectangle([x0, y0p, x1, y0p + alto_pastilla * S],
+                                radius=alto_pastilla * S // 2, fill=(8, 10, 14, 200))
+        # Las esquinas de abajo acompañan la curva de la cara.
+        mascara = Image.new("L", img.size, 0)
+        ImageDraw.Draw(mascara).rounded_rectangle(
+            [0, 0, W * S - 1, H * S - 1], radius=max(1, int(radio)) * S, fill=255)
+        alfa = Image.composite(img.getchannel("A"), Image.new("L", img.size, 0), mascara)
+        img.putalpha(alfa)
+        return ImageTk.PhotoImage(img.resize((W, H), Image.LANCZOS))
     except Exception:
         return None
 
 
-def _crear_overlay_progreso(cv, x0, y0, x1, y1, radio, color, prog):
-    """Crea el item del overlay y devuelve (id, foto_or_None). Con Pillow
-    es imagen redondeada; sin Pillow, rectángulo con stipple."""
+def _medidas_pastilla(texto):
+    fuente = tkfont.Font(family=E.FUENTE_UI, size=FUENTE_TIEMPO_PAD, weight="bold")
+    return fuente.measure(texto) + 10, fuente.metrics("linespace") + 2
+
+
+def _crear_overlay_progreso(cv, x0, y0, x1, y1, radio, color, prog, restante=None):
+    """Crea la barra (y el tiempo que falta) sobre la cara del pad.
+    Devuelve (ids, foto_or_None, texto)."""
     try:
+        texto = _texto_restante(restante) if restante is not None else ""
         if HAY_PILLOW:
             try:
                 rgb = mod_ui_dibujo._hex_a_rgb(color)
             except Exception:
-                return (None, None)
-            foto = _imagen_barra_progreso(x1 - x0, y1 - y0, radio, rgb, prog)
+                return ((), None, texto)
+            ancho_p, alto_p = _medidas_pastilla(texto) if texto else (0, 0)
+            foto = _imagen_barra_progreso(x1 - x0, y1 - y0, radio, rgb, prog, ancho_p, alto_p)
             if foto is None:
-                return (None, None)
-            return (cv.create_image(x0, y0, anchor="nw", image=foto), foto)
+                return ((), None, texto)
+            ids = [cv.create_image(x0, y0, anchor="nw", image=foto)]
+            if texto:
+                ids.append(cv.create_text(
+                    x1 - 3 - ancho_p / 2, y0 + 3 + alto_p / 2, text=texto, fill="#f2f5fa",
+                    font=(E.FUENTE_UI, FUENTE_TIEMPO_PAD, "bold")))
+            return (tuple(ids), foto, texto)
         xx = x0 + (x1 - x0) * max(0.0, min(1.0, prog))
-        return (cv.create_rectangle(
-            x0, y0, xx, y1, fill=color, outline="", stipple="gray50"), None)
+        return ((cv.create_rectangle(
+            x0, y1 - 6, xx, y1, fill=color, outline=""),), None, texto)
     except Exception:
-        return (None, None)
+        return ((), None, "")
 
 
-def _mover_overlay_progreso(ov, cv, x0, y0, x1, y1, radio, color, prog, ancho_ahora):
-    """Avanza/actualiza el overlay vigente (regenera la imagen sólo si
-    cambió el ancho ≥2px o el color)."""
+def _mover_overlay_progreso(ov, cv, x0, y0, x1, y1, radio, color, prog, ancho_ahora, restante=None):
+    """Avanza la barra (regenera la imagen sólo si avanzó ≥2 px, cambió
+    el color o cambió el segundo del tiempo que falta)."""
     try:
-        iid = ov.get("id")
+        ids = ov.get("ids", ())
+        texto = _texto_restante(restante) if restante is not None else ""
         if HAY_PILLOW:
-            if abs(ancho_ahora - ov.get("ancho", -99)) >= 2 or ov.get("color") != color:
+            if (abs(ancho_ahora - ov.get("ancho", -99)) >= 2 or ov.get("color") != color
+                    or ov.get("texto") != texto):
                 try:
                     rgb = mod_ui_dibujo._hex_a_rgb(color)
                 except Exception:
                     return
-                foto = _imagen_barra_progreso(x1 - x0, y1 - y0, radio, rgb, prog)
+                ancho_p, alto_p = _medidas_pastilla(texto) if texto else (0, 0)
+                foto = _imagen_barra_progreso(x1 - x0, y1 - y0, radio, rgb, prog, ancho_p, alto_p)
                 if foto is None:
                     return
-                cv.itemconfig(iid, image=foto)
+                cv.itemconfig(ids[0], image=foto)
+                if len(ids) > 1:
+                    cv.itemconfig(ids[1], text=texto)
+                    cv.coords(ids[1], x1 - 3 - ancho_p / 2, y0 + 3 + alto_p / 2)
                 ov["foto"] = foto
                 ov["ancho"] = ancho_ahora
                 ov["color"] = color
-        else:
+                ov["texto"] = texto
+        elif ids:
             xx = x0 + (x1 - x0) * max(0.0, min(1.0, prog))
-            cv.coords(iid, x0, y0, xx, y1)
-            cv.itemconfig(iid, fill=color)
+            cv.coords(ids[0], x0, y1 - 6, xx, y1)
+            cv.itemconfig(ids[0], fill=color)
     except Exception:
         E._overlay_progreso = None
 
@@ -771,20 +843,22 @@ def _refrescar_barra_progreso():
                     else:
                         color = datos_pad.get("color") or E.color_acento()
                         ancho_ahora = (x1 - x0) * progreso
+                        restante = max(0.0, duracion * (1.0 - progreso))
                         ov = E._overlay_progreso
                         if ov is None or ov.get("indice") != indice:
                             _limpiar_overlay_progreso()
-                            iid, foto = _crear_overlay_progreso(
-                                cv, x0, y0, x1, y1, radio, color, progreso)
-                            if iid is not None:
+                            ids, foto, texto = _crear_overlay_progreso(
+                                cv, x0, y0, x1, y1, radio, color, progreso, restante)
+                            if ids:
                                 E._overlay_progreso = {
-                                    "indice": indice, "id": iid, "canvas": cv,
+                                    "indice": indice, "ids": ids, "canvas": cv,
                                     "ancho": ancho_ahora, "color": color,
-                                    "foto": foto,
+                                    "foto": foto, "texto": texto,
                                 }
                         else:
                             _mover_overlay_progreso(
-                                ov, cv, x0, y0, x1, y1, radio, color, progreso, ancho_ahora)
+                                ov, cv, x0, y0, x1, y1, radio, color, progreso, ancho_ahora,
+                                restante)
             # Red de contención para la luz: sin OBS nadie informa el fin
             # (hilo local muerto, escucha cambiada a mitad, OBS caído).
             # Pasada la duración + margen, se apaga si sigue vigente.
@@ -997,7 +1071,7 @@ def construir_soundboard():
             # Respaldo sin Pillow: se sigue usando el dibujo viejo de Tk.
             mod_ui_dibujo._dibujar_boton_vidrio(
                 pad_canvas, 1, 1, ancho_imagen_pad - 1, alto_pad_principal - 1,
-                ("#146b58" if tiene_sonido else "#2a3243"), grosor=3
+                ("#146b58" if tiene_sonido else "#181d27"), grosor=3
             )
             _pintar_placa = None
 
@@ -1028,10 +1102,11 @@ def construir_soundboard():
         # interior del borde (plano); en Profesional la caja de la placa
         # de vidrio.
         if E.es_moderna():
-            _margen_cara = 10
-            caja_cara_img = (_margen_cara, _margen_cara,
-                             ancho_imagen_pad - _margen_cara, alto_pad_principal - _margen_cara)
-            radio_cara_img = 6
+            # La imagen llena EXACTO el interior del borde de la placa
+            # (misma caja y misma curva): ni un hueco alrededor ni
+            # esquinas más redondeadas que el marco.
+            caja_cara_img, radio_cara_img = _geometria_cara_moderna(
+                ancho_imagen_pad, alto_pad_principal)
         else:
             # La imagen ocupa EXACTAMENTE la cara del pad (misma caja y mismo
             # radio de esquina que dibuja _imagen_placa), así llega de punta a
@@ -1085,19 +1160,24 @@ def construir_soundboard():
         # texto centrado): así todas las celdas quedan del mismo tamaño
         # y alineadas entre sí, tengan el nombre corto o largo.
         if tiene_sonido:
-            tam_nombre_pad, nombre_mostrado = _ajustar_nombre_pad(
-                datos["nombre"], E.FUENTE_UI, medida["fuente_pad_texto"], ancho_celda - 16)
+            # Cortes sólo en espacios, "-", "_" o "." y letra que baja
+            # (siempre al mismo tamaño: antes llegaba a 6 y Tk partía palabras
+            # por la mitad: "gato-rien / do").
+            tam_nombre_pad, nombre_mostrado = mod_utilidades.nombre_que_entra(
+                datos["nombre"], E.FUENTE_UI, medida["fuente_pad_texto"], ancho_celda - 16,
+                max_renglones=RENGLONES_NOMBRE_PAD, achique_max=0, tam_minimo=7)
         else:
-            tam_nombre_pad, nombre_mostrado = medida["fuente_pad_texto"], "— VACÍO —"
+            tam_nombre_pad, nombre_mostrado = medida["fuente_pad_texto"], "Vacío"
         etiqueta_nombre_pad = tk.Label(
             celda,
             text=nombre_mostrado,
             bg=E.color_fondo_panel(),
             fg="white" if tiene_sonido else "#79859f",
             font=(E.FUENTE_UI, tam_nombre_pad, "bold"),
-            wraplength=ancho_celda - 16,
             justify="center",
-            anchor="center",
+            # Arriba (no centrado en los 2 renglones): los nombres de una
+            # línea quedan pegados a su pad en vez de flotar más abajo.
+            anchor="n",
             height=RENGLONES_NOMBRE_PAD,
         )
         etiqueta_nombre_pad.pack(pady=(0, 4))
@@ -1107,127 +1187,21 @@ def construir_soundboard():
         etiqueta_nombre_pad.bind("<Button-3>", lambda e, idx=i: _abrir_menu_contextual_pad(idx, e))
 
     # ------------------------------------------------------------------
-    # BOTÓN "DETECTAR SONIDOS": crea un pad por cada audio nuevo de la
-    # carpeta Sondidos_pad (con su imagen gemela si existe).
+    # BOTONES DEL PIE: "Detectar sonidos" (crea un pad por cada audio
+    # nuevo de la carpeta Sondidos_pad) y "Agregar pad". Antes eran un
+    # link chico y una barra gigante de 76 px; ahora van en una misma
+    # fila, del mismo alto y con el mismo estilo.
     # ------------------------------------------------------------------
-    marco_detectar = tk.Frame(E.panel_soundboard, bg=E.color_fondo_panel())
-    marco_detectar.pack(fill="x")
-    boton_detectar = tk.Button(
-        marco_detectar, text="🔍 DETECTAR SONIDOS DE LA CARPETA",
-        bg="#242d3d" if not E.es_moderna() else "#2e3a4f",
-        fg="#4fe3ae" if not E.es_moderna() else C.MOD_ACENTO_CLARO,
-        activebackground="#2e3a4f" if not E.es_moderna() else "#3c4a63",
-        activeforeground="#4fe3ae" if not E.es_moderna() else C.MOD_ACENTO_CLARO,
-        relief="flat", bd=0, pady=6,
-        font=(E.FUENTE_UI, 9, "bold"), cursor="hand2",
-        command=lambda: detectar_sonidos_carpeta(avisar=True),
-    )
-    boton_detectar.pack(fill="x", padx=6, pady=(4, 2))
-
-    # ------------------------------------------------------------------
-    # BOTÓN "AGREGAR PAD": misma placa de vidrio, en formato barra ancha
-    # ------------------------------------------------------------------
-    alto_barra_agregar = 76
-
-    marco_agregar = tk.Frame(E.panel_soundboard, bg=E.color_fondo_panel())
-    marco_agregar.pack(fill="x")
-
-    celda_mas = tk.Frame(
-        marco_agregar, bg=E.color_fondo_panel(), height=alto_barra_agregar,
-        highlightthickness=0, cursor="hand2"
-    )
-    celda_mas.pack(fill="x", padx=6, pady=(4, 10))
-    celda_mas.pack_propagate(False)
-
-    canvas_mas = tk.Canvas(celda_mas, bg=E.color_fondo_panel(), highlightthickness=0, cursor="hand2")
-    canvas_mas.pack(fill="both", expand=True)
-
-    _estado_mas = {"hover": False, "ancho": 0, "alto": 0}
-
-    def _pintar_boton_mas(forzar=False):
-        ancho_mas = canvas_mas.winfo_width() or 240
-        alto_mas = canvas_mas.winfo_height() or alto_barra_agregar
-        if not forzar and (ancho_mas, alto_mas) == (_estado_mas["ancho"], _estado_mas["alto"]):
-            return
-        _estado_mas["ancho"], _estado_mas["alto"] = ancho_mas, alto_mas
-        canvas_mas.delete("all")
-
-        # Misma placa que los pads: en reposo va sin color (gris
-        # azulado, igual que un pad vacío) y sólo se tiñe de verde
-        # cuando el mouse está encima, para que se lea como "acción".
-        _hacer_mas = (mod_ui_dibujo._placa_moderna_tk if E.es_moderna()
-                      else mod_ui_dibujo._placa_tk)
-        _acento_mas = C.MOD_ACENTO if E.es_moderna() else "#2fd693"
-        placa = _hacer_mas(
-            ancho_mas, alto_mas,
-            _acento_mas if _estado_mas["hover"] else None,
-            False, _estado_mas["hover"]
-        )
-        if placa is not None:
-            canvas_mas.imagen_placa = placa
-            canvas_mas.create_image(0, 0, anchor="nw", image=placa)
-        else:
-            mod_ui_dibujo._dibujar_boton_vidrio(canvas_mas, 1, 1, ancho_mas - 1, alto_mas - 1, "#2a3243", grosor=3)
-
-        # El "+" y el texto crecen con la barra (en vez de un tamaño
-        # fijo chico): se miden y se centran como un solo conjunto.
-        tam_mas = max(22, round(alto_mas * 0.50))
-        tam_agregar = max(11, round(alto_mas * 0.30))
-        texto_agregar = "AGREGAR PAD"
-        fuente_mas = tkfont.Font(family=E.FUENTE_UI, size=tam_mas, weight="bold")
-        fuente_agregar = tkfont.Font(family=E.FUENTE_UI, size=tam_agregar, weight="bold")
-        while (fuente_mas.measure("+") + 18 + fuente_agregar.measure(texto_agregar)
-               > max(120, ancho_mas - 40)) and tam_agregar > 10:
-            tam_mas = max(18, tam_mas - 2)
-            tam_agregar -= 1
-            fuente_mas = tkfont.Font(family=E.FUENTE_UI, size=tam_mas, weight="bold")
-            fuente_agregar = tkfont.Font(family=E.FUENTE_UI, size=tam_agregar, weight="bold")
-        ancho_mas_txt = fuente_mas.measure("+")
-        ancho_agregar_txt = fuente_agregar.measure(texto_agregar)
-        x_mas = ancho_mas / 2 - (ancho_mas_txt + 18 + ancho_agregar_txt) / 2 + ancho_mas_txt / 2
-        x_agregar = x_mas + ancho_mas_txt / 2 + 18 + ancho_agregar_txt / 2
-        canvas_mas.create_text(
-            x_mas, alto_mas / 2, text="+",
-            fill=C.MOD_ACENTO_CLARO if E.es_moderna() else "#4fe3ae",
-            font=(E.FUENTE_UI, tam_mas, "bold")
-        )
-        canvas_mas.create_text(
-            x_agregar, alto_mas / 2, text=texto_agregar,
-            fill="#c3cee5" if not E.es_moderna() else "#d5d5d5",
-            font=(E.FUENTE_UI, tam_agregar, "bold")
-        )
-
-    def _redibujar_boton_mas(event=None, forzar=False):
-        # Gate ESPACIAL: en vez de repintar en cada posición intermedia
-        # del arrastre (infinitas), se repinta cada ~32px (~30 pasos por
-        # arrastre típico). Si no se movió lo suficiente, se saltea: no
-        # hay nada nuevo que mostrar. Hover = forzar (inmediato).
-        if forzar:
-            try:
-                _pintar_boton_mas(forzar=True)
-            except Exception:
-                pass
-            return
-        try:
-            ancho_ahora = canvas_mas.winfo_width()
-            alto_ahora = canvas_mas.winfo_height()
-            ultimo = _estado_mas.get("ultimo", (0, 0))
-            if (abs(ancho_ahora - ultimo[0]) < C.SALTO_MINIMO_REDIBUJO_PX
-                    and abs(alto_ahora - ultimo[1]) < C.SALTO_MINIMO_REDIBUJO_PX):
-                return
-            _estado_mas["ultimo"] = (ancho_ahora, alto_ahora)
-            _pintar_boton_mas()
-        except Exception:
-            pass
-
-    def _hover_mas(_e, encendido):
-        _estado_mas["hover"] = encendido
-        _redibujar_boton_mas(forzar=True)
-
-    canvas_mas.bind("<Configure>", _redibujar_boton_mas)
-    canvas_mas.bind("<Enter>", lambda e: _hover_mas(e, True))
-    canvas_mas.bind("<Leave>", lambda e: _hover_mas(e, False))
-    canvas_mas.bind("<Button-1>", lambda e: agregar_pad_soundboard())
+    marco_botones = tk.Frame(E.panel_soundboard, bg=E.color_fondo_panel())
+    marco_botones.pack(fill="x", padx=10, pady=(4, 10))
+    marco_botones.columnconfigure(0, weight=1, uniform="pie")
+    marco_botones.columnconfigure(1, weight=1, uniform="pie")
+    mod_ui_pintura.BotonPintado(
+        marco_botones, "DETECTAR SONIDOS", lambda: detectar_sonidos_carpeta(avisar=True)
+    ).grid(row=0, column=0, sticky="ew", padx=(0, 5))
+    mod_ui_pintura.BotonPintado(
+        marco_botones, "AGREGAR PAD", agregar_pad_soundboard, primario=True
+    ).grid(row=0, column=1, sticky="ew", padx=(5, 0))
 
 
 def agregar_pad_soundboard():

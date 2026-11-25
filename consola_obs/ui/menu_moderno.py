@@ -31,9 +31,9 @@ from consola_obs.ui import dibujo as mod_ui_dibujo
 
 
 COLOR_FONDO = "#151a24"
-COLOR_HOVER = "#323b4c"
-COLOR_BORDE = "#2b3548"
-COLOR_SEPARADOR = "#232c3d"
+COLOR_HOVER = "#252c38"
+COLOR_BORDE = "#202735"
+COLOR_SEPARADOR = "#141a23"
 COLOR_TEXTO = "white"
 COLOR_TEXTO_APAGADO = "#6f7d99"
 ANCHO_MINIMO = 214
