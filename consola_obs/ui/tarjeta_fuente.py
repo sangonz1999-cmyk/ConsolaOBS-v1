@@ -537,9 +537,9 @@ def orden_visible_fuentes():
         except Exception:
             pass
     if not getattr(E, "mostrar_inactivas", True):
-        # Sólo se sacan las que están en gris por no estar en la escena
-        # al aire o por estar muteadas; las ocultas tienen su propio
-        # interruptor (más abajo).
+        # Sólo se sacan las que están en gris por ser de OTRA escena (no
+        # están en la que está al aire). Las muteadas NO cuentan; las
+        # ocultas tienen su propio interruptor (más abajo).
         visibles = [n for n in visibles if not _es_inactiva(n)]
     try:
         mostrar = bool(getattr(E, "mostrar_ocultas", True))
@@ -551,14 +551,15 @@ def orden_visible_fuentes():
 
 
 def _es_inactiva(nombre):
-    """True si la tarjeta se ve en gris por estar muteada o fuera de la
-    escena al aire (las ocultas no cuentan: tienen su propio estado).
-    Una fuente sin tarjeta todavía no se considera inactiva."""
+    """True si la fuente no está en la escena que está al aire (se ve en
+    gris por eso). Estar muteada NO la hace inactiva, y las ocultas no
+    cuentan (tienen su propio estado). Una fuente sin tarjeta todavía no
+    se considera inactiva."""
     try:
         widgets = E.fuentes.get(nombre)
         if not widgets or widgets.get("oculta"):
             return False
-        return bool(widgets.get("atenuado"))
+        return not bool(widgets.get("en_escena", True))
     except Exception:
         return False
 
@@ -993,7 +994,7 @@ def _items_menu_orden_fuentes():
     except Exception:
         mostrar = True
     toggle = ("Mostrar fuentes ocultas", mostrar, _alternar_mostrar_ocultas)
-    toggle_inactivas = ("Mostrar fuentes inactivas (grises)",
+    toggle_inactivas = ("Mostrar fuentes de otras escenas (grises)",
                         bool(getattr(E, "mostrar_inactivas", True)), _alternar_mostrar_inactivas)
     return checks, toggle, toggle_inactivas
 

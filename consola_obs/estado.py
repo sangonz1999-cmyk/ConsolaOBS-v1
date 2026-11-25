@@ -178,7 +178,7 @@ _kinds_con_audio = set()
 fuentes_ocultas = set()
 orden_fuentes_criterios = []
 mostrar_ocultas = True
-# Mostrar las tarjetas en gris (fuera de la escena al aire o muteadas).
+# Mostrar las tarjetas de fuentes que no están en la escena al aire (en gris).
 mostrar_inactivas = True
 # Fuentes con al menos un filtro de audio HABILITADO (criterio "con
 # filtros primero"; el Nivelador propio no cuenta porque lo pone el
