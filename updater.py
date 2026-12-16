@@ -35,6 +35,9 @@ PRESERVAR = ("config/",)
 # sync/manual; backupear 1 GB en cada update no tiene sentido).
 SIN_BACKUP = ("assets/",)
 
+# Archivos ejecutables que requieren reemplazo atómico en Windows
+EJECUTABLES = ("ConsolaOBS.exe", "updater.exe")
+
 
 def _log(linea, log=None):
     texto = f"[{time.strftime('%H:%M:%S')}] {linea}"
@@ -64,6 +67,45 @@ def _sin_backup(rel):
     return any(bajo == p.rstrip("/") or bajo.startswith(p) for p in SIN_BACKUP)
 
 
+def _es_ejecutable(rel):
+    """True si es uno de los .exe que hay que reemplazar aunque esté en uso."""
+    nombre = os.path.basename(rel).lower()
+    return nombre in EJECUTABLES
+
+
+def _esperar_proceso_windows(pid, timeout_seg=30):
+    """En Windows, espera a que el proceso termine usando tasklist.
+    Más fiable que os.kill(pid, 0) que falla con permisos."""
+    if pid <= 0:
+        return True
+    inicio = time.monotonic()
+    while time.monotonic() - inicio < timeout_seg:
+        try:
+            # tasklist devuelve código 0 si existe, 1 si no
+            r = subprocess.run(
+                ["tasklist", "/FI", f"PID eq {pid}"],
+                capture_output=True, text=True, timeout=5,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            )
+            # Si el PID no está en la salida, ya terminó
+            if str(pid) not in r.stdout:
+                return True
+        except Exception:
+            # Si tasklist falla, asumimos que terminó
+            return True
+        time.sleep(0.3)
+    # Timeout: verificar una última vez
+    try:
+        r = subprocess.run(
+            ["tasklist", "/FI", f"PID eq {pid}"],
+            capture_output=True, text=True, timeout=5,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        )
+        return str(pid) not in r.stdout
+    except Exception:
+        return True
+
+
 def esperar_pid(pid, timeout_seg=90, log=None):
     """Espera a que el proceso pid termine (el programa cerrándose).
     pid 0 = no esperar. Devuelve True si ya no existe."""
@@ -75,6 +117,11 @@ def esperar_pid(pid, timeout_seg=90, log=None):
         return True
     if pid == os.getpid():
         return True
+
+    # En Windows usar tasklist; en Unix os.kill(pid, 0)
+    if sys.platform.startswith("win"):
+        return _esperar_proceso_windows(pid, timeout_seg)
+
     inicio = time.monotonic()
     while time.monotonic() - inicio < timeout_seg:
         try:
@@ -134,14 +181,75 @@ def validar_contenido(carpeta_suelta, version_esperada, log=None):
     return True, version_nueva
 
 
-def _es_propio_en_ejecucion(destino_abs):
-    """True si 'destino' es este mismo ejecutable corriendo (en Windows
-    no se puede pisar un .exe en uso: se saltea y se avisa)."""
+def validar_instalacion_final(install_dir, version_esperada, log=None):
+    """Valida que la instalación quedó bien: version.py + ConsolaOBS.exe tienen la versión."""
+    ver_py = os.path.join(install_dir, "consola_obs", "update", "version.py")
+    exe = os.path.join(install_dir, "ConsolaOBS.exe")
+    ok = True
+    # 1) version.py
     try:
-        propio = os.path.abspath(sys.executable if getattr(sys, "frozen", False) else __file__)
-        return os.path.abspath(destino_abs) == propio
-    except Exception:
-        return False
+        with open(ver_py, "r", encoding="utf-8") as f:
+            for linea in f.read().splitlines():
+                if linea.strip().startswith("VERSION"):
+                    v = linea.split("=", 1)[1].strip().strip("\"'")
+                    if v != version_esperada:
+                        _log(f"Validación: version.py dice {v}, se esperaba {version_esperada}", log)
+                        ok = False
+                    break
+    except Exception as e:
+        _log(f"Validación: no se pudo leer version.py: {e}", log)
+        ok = False
+    # 2) ConsolaOBS.exe (metadatos de versión en Windows)
+    if sys.platform.startswith("win") and os.path.isfile(exe):
+        try:
+            import subprocess
+            # Usar wmic para leer FileVersion del .exe
+            r = subprocess.run(
+                ["wmic", "datafile", "where", f"name='{exe.replace(chr(92), chr(92)*2)}'", "get", "FileVersion", "/value"],
+                capture_output=True, text=True, timeout=10,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            )
+            for line in r.stdout.splitlines():
+                if line.startswith("FileVersion="):
+                    v = line.split("=", 1)[1].strip()
+                    # wmic puede devolver "1.2.5.0" -> comparar componentes
+                    v_norm = ".".join(v.split(".")[:3])
+                    exp_norm = ".".join(version_esperada.split(".")[:3])
+                    if v_norm != exp_norm:
+                        _log(f"Validación: ConsolaOBS.exe FileVersion={v_norm}, se esperaba {exp_norm}", log)
+                        ok = False
+                    break
+        except Exception as e:
+            _log(f"Validación: no se pudo leer versión del .exe: {e}", log)
+            ok = False
+    return ok
+
+
+def _reemplazar_con_reintento(origen, destino, max_intentos=10, espera=0.5):
+    """Intenta copiar origen -> destino. Si falla por archivo en uso,
+    renombra el destino (ej: ConsolaOBS.exe -> ConsolaOBS.exe.old)
+    y reintenta. Devuelve (ok, accion)."""
+    for intento in range(max_intentos):
+        try:
+            if os.path.isfile(destino):
+                # Renombrar el archivo viejo para liberar el nombre
+                viejo = destino + ".old"
+                try:
+                    if os.path.isfile(viejo):
+                        os.remove(viejo)
+                except Exception:
+                    pass
+                os.rename(destino, viejo)
+            shutil.copy2(origen, destino)
+            return True, "reemplazado"
+        except PermissionError:
+            if intento < max_intentos - 1:
+                time.sleep(espera)
+                continue
+            return False, f"permanece en uso tras {max_intentos} intentos"
+        except Exception as e:
+            return False, f"error: {e}"
+    return False, "max intentos"
 
 
 def aplicar(carpeta_nueva, install_dir, backup_dir, log=None):
@@ -157,9 +265,17 @@ def aplicar(carpeta_nueva, install_dir, backup_dir, log=None):
                 preservados.append(rel)
                 continue
             destino = os.path.join(install_dir, *rel.split("/"))
-            if _es_propio_en_ejecucion(destino):
-                salteados.append(rel + " (en ejecución)")
+            # Si es un ejecutable, usar reemplazo con reintentos
+            if _es_ejecutable(rel):
+                ok, accion = _reemplazar_con_reintento(origen, destino)
+                if ok:
+                    copiados.append(rel)
+                    _log(f"  {rel}: {accion}", log)
+                else:
+                    salteados.append(f"{rel} ({accion})")
+                    _log(f"  ERROR {rel}: {accion}", log)
                 continue
+            # Archivos normales
             try:
                 if os.path.isfile(destino) and not _sin_backup(rel):
                     bkp = os.path.join(backup_dir, *rel.split("/"))
@@ -259,14 +375,15 @@ def main(argv=None):
         for s in salteados[:10]:
             _log(f"  salteado: {s}", log)
 
-        # Validación post-copia sobre lo YA instalado: si quedó rota,
-        # se restaura el backup.
-        ok, detalle2 = validar_contenido(install_dir, args.esperada or detalle, log)
+        # Validación post-copia: version.py + ConsolaOBS.exe
+        ok, version_final = validar_contenido(install_dir, args.esperada or detalle, log)
+        if ok:
+            ok = validar_instalacion_final(install_dir, args.esperada or detalle, log)
         if not ok:
-            _log(f"ERROR post-instalación: {detalle2} Restauro backup.", log)
+            _log(f"ERROR post-instalación: versión o .exe no coinciden. Restauro backup.", log)
             restaurar(backup_dir, install_dir, log)
             return 2
-        _log("Instalación verificada.", log)
+        _log("Instalación verificada (version.py + ConsolaOBS.exe).", log)
 
         if args.restart:
             arranque = os.path.abspath(args.restart)

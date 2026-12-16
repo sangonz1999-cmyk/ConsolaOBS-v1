@@ -174,6 +174,13 @@ def _aprender_base_de(archivo):
     except Exception:
         return False
     try:
+        campo = getattr(E, "entrada_base_obs", None)
+        if campo is not None:
+            campo.delete(0, "end")
+            campo.insert(0, base)
+    except Exception:
+        pass
+    try:
         E._base_adoptada = True
     except Exception:
         pass
@@ -194,18 +201,9 @@ def intentar_aprender_base():
     """Auto-detecta la base remota desde las fuentes que YA existen en
     el OBS: si alguna tiene cargado un archivo con pinta de assets
     (carpeta 'assets' en la ruta) y con formato válido para el sistema
-    de ese OBS, se adopta su carpeta y se guarda sola. Una vez por
-    sesión, en silencio. Devuelve True si aprendió algo."""
+    de ese OBS, se adopta su carpeta y se guarda sola. Se reintenta en
+    cada llamada mientras no haya base, en silencio. Devuelve True si aprendió algo."""
     try:
-        try:
-            if bool(getattr(E, "_base_aprendida_intentada", False)):
-                return False
-        except Exception:
-            pass
-        try:
-            E._base_aprendida_intentada = True
-        except Exception:
-            pass
         if not E.conectado:
             return False
         try:
@@ -296,6 +294,11 @@ def adoptar_base_desde_sync(raiz_remota):
     if not base:
         return False
     if not _es_ruta_absoluta_obs(base):
+        try:
+            mod_red.log_conexion("BASE_OBS",
+                                 f"sync reportó una raíz no absoluta ({base}): no se adopta")
+        except Exception:
+            pass
         return False
     try:
         cola = base.replace("\\", "/").rstrip("/").split("/")[-1].lower()
@@ -321,6 +324,8 @@ def adoptar_base_desde_sync(raiz_remota):
         return False
     try:
         if getattr(E, "conectado", False) and not obs_en_otra_pc():
+            mod_red.log_conexion("BASE_OBS",
+                                 f"OBS en esta misma PC ({E.host_conectado}): {base} no hace falta")
             return False
     except Exception:
         pass

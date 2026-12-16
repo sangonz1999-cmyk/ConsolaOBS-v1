@@ -373,16 +373,16 @@ def ejecutar(plan, ctx, incluir_borrados=True, log=None):
     # Ruta automática: la otra PC ya dijo dónde sirve sus assets (/info
     # -> root): se adopta como Carpeta OBS para que el enrutamiento
     # salga solo, sin escribir rutas a mano (vale para .exe, .py, mini
-    # y cualquier sistema). Sólo si el sync salió limpio.
-    if ok:
-        try:
-            from consola_obs.audio import rutas_obs as mod_rutas_obs
-            raiz_remota = (ctx or {}).get("raiz_remota") or ""
-            if raiz_remota and mod_rutas_obs.adoptar_base_desde_sync(raiz_remota):
-                _log(f"Sync: Carpeta OBS detectada sola: {raiz_remota.strip()} "
-                     "(el OBS buscará los sonidos ahí).")
-        except Exception:
-            pass
+    # y cualquier sistema). Se adopta aunque algún archivo haya fallado:
+    # la raíz remota no depende de eso.
+    try:
+        from consola_obs.audio import rutas_obs as mod_rutas_obs
+        raiz_remota = (ctx or {}).get("raiz_remota") or ""
+        if raiz_remota and mod_rutas_obs.adoptar_base_desde_sync(raiz_remota):
+            _log(f"Sync: Carpeta OBS detectada sola: {raiz_remota.strip()} "
+                 "(el OBS buscará los sonidos ahí).")
+    except Exception:
+        pass
     return ok, resumen
 
 

@@ -820,7 +820,7 @@ def main():
     mod_audio_reproduccion._programar_refresco_reproduccion()
     # Conexión automática con lo guardado (en segundo plano): si OBS
     # todavía no está abierto, queda reintentando solo.
-    E.ventana.after(600, mod_obs_cliente.conectar_al_iniciar)
+    E.ventana.after(600, mod_obs_cliente._reconectar_con_lo_guardado)
     # Servidor de sync para la otra PC (hilo daemon; si FastAPI no
     # está, avisa y sigue sin servidor).
     try:
