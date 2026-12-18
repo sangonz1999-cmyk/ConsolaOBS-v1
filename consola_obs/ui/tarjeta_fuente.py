@@ -3047,6 +3047,12 @@ def _mostrar_dialogo_permitidas(escenas, coleccion):
         bg=C.COLOR_MENU_FONDO, fg=C.COLOR_MENU_TEXTO,
         font=(E.FUENTE_UI, 9), justify="left",
     ).pack(side="left")
+    et_resultado = tk.Label(
+        win, text="Las escenas con Efectos/Música se tildan solas al conectar. "
+                  "Re-detectar sólo AGREGA: nunca destilda lo que tildaste a mano.",
+        bg=C.COLOR_MENU_FONDO, fg="#8fa0bd",
+        font=(E.FUENTE_UI, 8), wraplength=420, justify="left")
+    et_resultado.pack(fill="x", padx=14, pady=(0, 2))
     marco = tk.Frame(win, bg=C.COLOR_MENU_FONDO)
     marco.pack(fill="both", expand=True, padx=14, pady=4)
     try:
@@ -3087,17 +3093,21 @@ def _mostrar_dialogo_permitidas(escenas, coleccion):
             pass
         _pintar_fila(etiqueta_icono, nombre)
 
-    for escena in escenas:
+    filas = {}
+    visibles = []
+
+    def _agregar_fila(escena):
+        if escena in visibles:
+            return
         try:
             fila = tk.Frame(marco, bg=C.COLOR_MENU_FONDO, cursor="hand2")
             fila.pack(anchor="w", fill="x", pady=1)
+            marcada_ini = escena in _tildadas_ahora()
             if con_iconos:
-                marcada_ini = escena in tildadas
                 et_icono = tk.Label(
                     fila, image=foto_on if marcada_ini else foto_off,
                     bg=C.COLOR_MENU_FONDO, bd=0, highlightthickness=0)
             else:
-                marcada_ini = escena in tildadas
                 et_icono = tk.Label(
                     fila, text="☑ " if marcada_ini else "☐ ",
                     bg=C.COLOR_MENU_FONDO, fg="white",
@@ -3110,14 +3120,72 @@ def _mostrar_dialogo_permitidas(escenas, coleccion):
             for widget in (fila, et_icono, et_texto):
                 widget.bind("<Button-1>",
                             lambda e, n=escena, i=et_icono: _al_click(n, i))
+            filas[escena] = et_icono
+            visibles.append(escena)
         except Exception:
-            continue
+            pass
+
+    for escena in escenas:
+        _agregar_fila(escena)
+
+    def _redetectar():
+        """Vuelve a buscar Efectos/Música en OBS (escenas anidadas y
+        grupos incluidos) y tilda las nuevas. Nunca destilda nada."""
+        try:
+            boton_red.config(state="disabled", text="DETECTANDO…")
+        except Exception:
+            pass
+
+        def _hilo():
+            try:
+                agregadas, _todas = mod_obs_cliente.adoptar_escenas_detectadas(
+                    coleccion=coleccion)
+            except Exception:
+                agregadas = set()
+
+            def _fin():
+                for nombre in sorted(agregadas):
+                    _agregar_fila(nombre)
+                for nombre, icono in list(filas.items()):
+                    _pintar_fila(icono, nombre)
+                try:
+                    if agregadas:
+                        et_resultado.config(
+                            text=f"Re-detección: {len(agregadas)} escena(s) nueva(s) "
+                                 "tildada(s). Lo que tildaste a mano se conserva.",
+                            fg="#2fd693")
+                    else:
+                        et_resultado.config(
+                            text="Re-detección: no había escenas nuevas. "
+                                 "Lo que tildaste a mano se conserva.",
+                            fg="#8fa0bd")
+                except Exception:
+                    pass
+                try:
+                    boton_red.config(state="normal", text="RE-DETECTAR")
+                except Exception:
+                    pass
+            try:
+                win.after(0, _fin)
+            except Exception:
+                pass
+        threading.Thread(target=_hilo, daemon=True).start()
+
+    acciones = tk.Frame(win, bg=C.COLOR_MENU_FONDO)
+    acciones.pack(fill="x", padx=14, pady=(8, 12))
+    boton_red = tk.Button(
+        acciones, text="RE-DETECTAR", bg="#151a23", fg=C.COLOR_MENU_TEXTO,
+        activebackground="#232b39", activeforeground="white",
+        relief="flat", bd=0, pady=6, font=(E.FUENTE_UI, 9, "bold"),
+        cursor="hand2", command=_redetectar,
+    )
+    boton_red.pack(side="left", fill="x", expand=True, padx=(0, 4))
     tk.Button(
-        win, text="CERRAR", bg="#151a23", fg=C.COLOR_MENU_TEXTO,
+        acciones, text="CERRAR", bg="#151a23", fg=C.COLOR_MENU_TEXTO,
         activebackground="#232b39", activeforeground="white",
         relief="flat", bd=0, pady=6, font=(E.FUENTE_UI, 9, "bold"),
         cursor="hand2", command=win.destroy,
-    ).pack(fill="x", padx=14, pady=(8, 12))
+    ).pack(side="left", fill="x", expand=True, padx=(4, 0))
 
 
 

@@ -1,5 +1,7 @@
 import functools
+import re
 import time
+import unicodedata
 from tkinter import messagebox
 import obsws_python as obs
 
@@ -257,6 +259,122 @@ def _nombres_escenas_conocidas():
     return nombres
 
 
+def _clave_comparacion(nombre):
+    """Clave tolerante para comparar nombres de fuentes: quita tildes,
+    mayúsculas, espacios y guiones. Así 'Soundboard_Efectos',
+    'soundboard efectos' y 'SOUND-BOARD_EFECTOS' son el mismo nombre.
+    Se usa SOLO para comparar: lo que se guarda es el nombre exacto
+    que reportó OBS. Nunca lanza."""
+    try:
+        texto = str(nombre or "").strip().casefold()
+        texto = "".join(c for c in unicodedata.normalize("NFKD", texto)
+                        if not unicodedata.combining(c))
+        # Se quitan los separadores (no se reemplazan por '_') para que
+        # 'Soundboard_Efectos' y 'soundboard efectos' den la misma clave.
+        return re.sub(r"[\s\-_]+", "", texto)
+    except Exception:
+        return str(nombre or "").strip().casefold()
+
+
+def _nombres_internos_objetivo():
+    return {_clave_comparacion(C.NOMBRE_FUENTE_EFECTOS),
+            _clave_comparacion(C.NOMBRE_FUENTE_MUSICA)}
+
+
+def detectar_escenas_con_internas(escenas=None):
+    """Escenas donde YA están Efectos/Música, con los nombres EXACTOS
+    que usa OBS. Es la autodetección de "Escenas permitidas".
+
+    Mira también escenas metidas como fuente (Agregar > Escena) y
+    grupos, reutilizando expandir_escena_a_fuentes: antes sólo se
+    miraba el primer nivel y una escena anidada nunca se detectaba.
+    Cuenta la PRESENCIA del item (aunque tenga el 'ojito' apagado):
+    la lista blanca dice DÓNDE pueden estar, no si están activos.
+
+    `escenas` permite pasar la lista de nombres (para pruebas); si no
+    se da, se lee de OBS. Nunca lanza."""
+    try:
+        conocidas = set(escenas) if escenas is not None else _nombres_escenas_conocidas()
+    except Exception:
+        conocidas = set()
+    objetivo = _nombres_internos_objetivo()
+    halladas = set()
+    for escena in sorted(conocidas):
+        if not escena:
+            continue
+        try:
+            _activos, orden = expandir_escena_a_fuentes(escena, conocidas)
+        except Exception:
+            continue
+        if any(_clave_comparacion(n) in objetivo for n in orden):
+            halladas.add(escena)
+    return halladas
+
+
+def adoptar_escenas_detectadas(escenas=None, coleccion=None):
+    """Detecta y AGREGA escenas a `escenas_permitidas` de la colección
+    al aire. NUNCA quita lo que el usuario tildó a mano (ni aunque la
+    escena ya no tenga Efectos/Música): la detección es sólo ayuda.
+
+    Compara con _clave_comparacion para no guardar dos veces la misma
+    escena con distinta capitalización. Devuelve (agregadas, todas).
+    Nunca lanza."""
+    col = coleccion
+    if not col:
+        try:
+            _lista_col, col = _leer_coleccion_actual()
+        except Exception:
+            col = ""
+        col = col or str(getattr(E, "coleccion_actual", "") or "")
+
+    def _actuales():
+        mapa = getattr(E, "escenas_permitidas", None)
+        if not isinstance(mapa, dict):
+            return set()
+        return set(mapa.get(col) or [])
+
+    if not E.conectado:
+        return set(), _actuales()
+    try:
+        detectadas = detectar_escenas_con_internas(escenas)
+    except Exception:
+        detectadas = set()
+    if not detectadas or not col:
+        return set(), _actuales()
+    # Migra primero la config vieja (lista plana) para no pisar tildes
+    # del usuario hechas con una versión anterior.
+    try:
+        _ui_tarjeta()._migrar_permitidas_legacy()
+    except Exception:
+        pass
+    if not isinstance(getattr(E, "escenas_permitidas", None), dict):
+        E.escenas_permitidas = {}
+    grupo = E.escenas_permitidas.get(col)
+    if not isinstance(grupo, set):
+        grupo = set(grupo or [])
+        E.escenas_permitidas[col] = grupo
+    ya = {_clave_comparacion(n) for n in grupo}
+    agregadas = set()
+    for escena in sorted(detectadas):
+        if _clave_comparacion(escena) in ya:
+            continue
+        grupo.add(escena)
+        agregadas.add(escena)
+    if agregadas:
+        try:
+            _ui_tarjeta()._guardar_permitidas()
+        except Exception:
+            pass
+        try:
+            mod_red.log_conexion(
+                "FUENTES",
+                f"escenas permitidas detectadas solas en '{col}': "
+                + ", ".join(sorted(agregadas)))
+        except Exception:
+            pass
+    return agregadas, set(grupo)
+
+
 def _es_item_grupo(item):
     """True si el ítem es un grupo (hay que expandirlo con
     get_group_scene_item_list). Tolerante a dict/objeto y a ambos
@@ -296,8 +414,13 @@ def _listar_items_contenedor(nombre):
     escena y después como grupo (en OBS un grupo también responde a
     get_group_scene_item_list). Devuelve [] si falla. Nunca lanza."""
     try:
-        return _lista_de(E.cliente_obs.get_scene_item_list(nombre),
-                         "scene_items", "sceneItems")
+        items = _lista_de(E.cliente_obs.get_scene_item_list(nombre),
+                          "scene_items", "sceneItems")
+        # Un grupo NO responde como escena: algunos OBS devuelven []
+        # en vez de error. Sin este chequeo, un grupo nunca se expandía
+        # y las fuentes adentro no se veían (ni se detectaban).
+        if items:
+            return items
     except Exception:
         pass
     try:
@@ -741,6 +864,16 @@ def conectar_obs():
     except Exception as e:
         mod_red.log_conexion("SYNC", f"no se pudo sincronizar la música local: {e!r}")
     mod_red.log_conexion("EXITO", f"conectado a {host}:{puerto}, config guardada")
+
+    # Autodetección al conectar: si el OBS ya tiene Efectos/Música en
+    # alguna escena (incluso anidada), se tilda sola. Es aditiva: lo
+    # tildado a mano nunca se quita. En hilo porque lista escenas.
+    try:
+        import threading as _th
+        _th.Thread(target=adoptar_escenas_detectadas, daemon=True,
+                   name="detectar-permitidas").start()
+    except Exception:
+        pass
 
     mod_configuracion.guardar_config_conexion(host, puerto, password)
     _guardar_base_obs_del_campo()
