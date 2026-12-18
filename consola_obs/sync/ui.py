@@ -507,6 +507,63 @@ def resumen_plan(plan):
         len((plan or {}).get("subir") or []), len((plan or {}).get("bajar") or []))
 
 
+def iniciar_verificacion_ultima_pc():
+    """Al abrir el programa: verifica en segundo plano que la última PC usada
+    siga en línea y completa la Carpeta OBS si faltaba. El proceso de vincular
+    se hace una sola vez; desde ahí es automático. Nunca lanza."""
+    def _escribir(texto, color):
+        try:
+            actual = E.etiqueta_sync_estado.cget("text")
+            permitido = (actual == getattr(E, "_sync_texto_auto", None)
+                         or actual == getattr(E, "_sync_texto_inicial", None))
+            if not permitido:
+                return          # el usuario ya hizo otra cosa: no se pisa
+            E.etiqueta_sync_estado.config(text=texto, fg=color)
+            E._sync_texto_auto = texto
+        except Exception:
+            pass
+
+    def _poner(texto, color):
+        try:
+            E.ventana.after(0, lambda: _escribir(texto, color))
+        except Exception:
+            pass
+
+    def _al_estado(r):
+        ip, base = r.get("ip", ""), r.get("base", "")
+        est = r.get("estado")
+        if est == "en_linea":
+            extra = f" · Carpeta OBS: {base}" if base else ""
+            _poner(f"Última PC ({ip}): en línea ✓ (verificada ahora){extra}", "#2fd693")
+            try:
+                E.ventana.after(0, _refrescar_campo_base_obs)
+            except Exception:
+                pass
+        elif est == "clave_invalida":
+            _poner(f"Última PC ({ip}) rechazó la clave: usá 🔗 VINCULAR otra vez.",
+                   "#ff5d6c")
+        elif est == "sin_respuesta":
+            _poner(f"Última PC ({ip}): sin respuesta todavía (¿prendida y con el "
+                   "programa abierto?)", "#ffb84d")
+
+    def _correr():
+        def _log(m):
+            try:
+                mod_red.log_conexion("SYNC", m)
+            except Exception:
+                pass
+        try:
+            motor_sync.verificar_ultima_conexion(log=_log, al_estado=_al_estado)
+        except Exception:
+            pass
+
+    try:
+        E._sync_texto_inicial = E.etiqueta_sync_estado.cget("text")
+    except Exception:
+        pass
+    threading.Thread(target=_correr, daemon=True).start()
+
+
 def _refrescar_campo_base_obs():
     """Muestra en Ajustes → Conexión la Carpeta OBS guardada. Hilo de UI."""
     try:

@@ -878,6 +878,13 @@ def main():
         mod_sync_ui.iniciar_servidor()
     except Exception as e:
         print(f"Sync: no se pudo iniciar el servidor: {e}")
+    # Memoria de la última PC: se verifica sola que siga en línea y, si
+    # faltaba, se completa la Carpeta OBS (solo lectura, en segundo plano).
+    try:
+        from consola_obs.sync import ui as mod_sync_ui_arranque
+        mod_sync_ui_arranque.iniciar_verificacion_ultima_pc()
+    except Exception as e:
+        print(f"Sync: no se pudo verificar la última PC: {e}")
     # Chequeo automático de actualización en GitHub (hilo daemon, con
     # demora para no competir con el arranque).
     try:

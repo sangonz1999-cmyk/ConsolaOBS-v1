@@ -337,6 +337,87 @@ def adoptar_base_de_ctx(ctx, log=None):
     return False
 
 
+ESPERAS_ARRANQUE_SEG = (3, 8, 20, 40, 60)
+
+
+def verificar_ultima_conexion(log=None, config=None, esperas=ESPERAS_ARRANQUE_SEG,
+                              dormir=None, al_estado=None):
+    """Al abrir el programa: comprueba si la ÚLTIMA PC usada (ip_remota de la
+    config, ya vinculada) está en línea AHORA con la clave guardada, y si
+    falta la Carpeta OBS la completa sola con la raíz que informa esa PC.
+
+    Solo LECTURA contra la otra PC (/ping e /info): no copia ni borra nada.
+    Reintenta con esperas crecientes (la PC del OBS puede estar arrancando y
+    el OBS de esta PC todavía conectándose) y se rinde al final. Nunca pisa
+    una Carpeta OBS que ya esté cargada. Devuelve un dict:
+      {"estado": "sin_config" | "en_linea" | "sin_respuesta" | "clave_invalida",
+       "ip": str, "base": str (Carpeta OBS al terminar, '' si no hay)}
+    `al_estado(parcial_dict)` se llama en cada intento (para la UI). Nunca lanza."""
+    _log = _hacer_log(log)
+    res = {"estado": "sin_config", "ip": "", "base": ""}
+    try:
+        import time
+        dormir = dormir or time.sleep
+        cfg = dict(config or cfg_sync.cargar())
+        ip = (cfg.get("ip_remota") or "").strip()
+        if not ip:
+            return res
+        res["ip"] = ip
+        try:
+            from consola_obs import red as mod_red
+            if ip in set(mod_red.obtener_todas_ips_locales()):
+                return res          # apunta a esta misma PC: no hay "otra"
+        except Exception:
+            pass
+        puerto = int(cfg.get("puerto") or cfg_sync.PUERTO_POR_DEFECTO)
+        cli = Cliente(ip, puerto, cfg_sync.obtener_api_key(cfg), timeout=3)
+        from consola_obs import estado as E
+        from consola_obs.audio import rutas_obs as mod_rutas_obs
+
+        def _avisar():
+            try:
+                if al_estado:
+                    al_estado(dict(res))
+            except Exception:
+                pass
+        res["estado"] = "sin_respuesta"
+        for i, espera in enumerate(tuple(esperas) or (0,)):
+            dormir(espera)
+            try:
+                cli.ping()
+                res["estado"] = "en_linea"
+            except ErrorSync as e:
+                if "HTTP 401" in str(e) or "HTTP 403" in str(e):
+                    res["estado"] = "clave_invalida"
+                    _log(f"Sync: la PC {ip} rechazó la clave guardada: hay que "
+                         "volver a 🔗 VINCULAR.")
+                    _avisar()
+                    return res
+                res["estado"] = "sin_respuesta"
+                _log(f"Sync: última PC {ip}:{puerto} sin respuesta "
+                     f"(intento {i + 1}/{len(tuple(esperas) or (0,))}).")
+                _avisar()
+                continue
+            _log(f"Sync: última PC {ip}:{puerto} en línea (clave válida).")
+            res["base"] = mod_rutas_obs.base_obs()
+            if res["base"]:
+                _avisar()
+                return res          # ya hay Carpeta OBS: no se toca
+            if not getattr(E, "conectado", False):
+                _avisar()           # el OBS de esta PC todavía no conectó
+                continue
+            info = cli.info() or {}
+            raiz = str(info.get("root") or "").strip()
+            adoptar_base_de_ctx({"raiz_remota": raiz, "archivos_remotos": []},
+                                log=log)
+            res["base"] = mod_rutas_obs.base_obs()
+            _avisar()
+            return res
+        return res
+    except Exception:
+        return res
+
+
 _ultimo_intento_base = {"t": 0.0, "corriendo": False}
 INTERVALO_INTENTO_BASE_SEG = 30.0
 
