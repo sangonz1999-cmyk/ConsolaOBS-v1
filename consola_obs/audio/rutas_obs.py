@@ -133,8 +133,8 @@ def _unir_ruta_obs(base, relativa):
             return ""
         # Normalizar relativas: quitar separadores iniciales y backslashes
         rel = rel_raw.replace("\\", "/").lstrip("/")
-        # Detectar rutas con .. (intentan salir de assets)
-        if rel.startswith(".."):
+        # Detectar rutas con .. en CUALQUIER segmento (intentan salir de assets)
+        if ".." in rel.split("/"):
             try:
                 mod_red.log_conexion(
                     "BASE_OBS",
