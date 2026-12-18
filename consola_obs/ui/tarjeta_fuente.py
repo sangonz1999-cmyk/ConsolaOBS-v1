@@ -723,7 +723,7 @@ def _aplicar_ocultar_en_obs(nombre):
         nombre, origen="local", avisar=False,
         muted=True, tipo_monitor="OBS_MONITORING_TYPE_NONE")
     try:
-        E.cliente_obs.set_input_muted(nombre, True)
+        E.cliente_obs.set_input_mute(nombre, True)
     except Exception as e:
         print(f"No se pudo mutear '{nombre}' al ocultar: {e}")
     try:
@@ -821,7 +821,7 @@ def mostrar_fuente(nombre):
 def _aplicar_mostrar_en_obs(nombre, muted_previo, monitor_previo):
     """Restaura mute/monitor previos en OBS (hilo daemon)."""
     try:
-        E.cliente_obs.set_input_muted(nombre, muted_previo)
+        E.cliente_obs.set_input_mute(nombre, muted_previo)
     except Exception as e:
         print(f"No se pudo restaurar el mute de '{nombre}' al mostrar: {e}")
     try:
@@ -2499,7 +2499,7 @@ def al_cambiar_filtros(nombre):
 def cambiar_mute(nombre):
     """Alterna el mute. El botón cambia AL INSTANTE (optimista) y el
     pedido va en segundo plano con el estado deseado explícito
-    (set_input_muted, no toggle: dos clics rápidos no pueden invertirse
+    (set_input_mute, no toggle: dos clics rápidos no pueden invertirse
     entre sí). Si OBS rechaza el cambio, se relee el estado real."""
     if not E.conectado or nombre not in E.fuentes:
         return
@@ -2509,7 +2509,7 @@ def cambiar_mute(nombre):
     mod_modelo.mezclador.actualizar(nombre, origen="local", forzar=True, muted=deseado)
 
     def _pedido():
-        E.cliente_obs.set_input_muted(nombre, deseado)
+        E.cliente_obs.set_input_mute(nombre, deseado)
 
     def _fallo(error):
         print(f"Error cambiando mute de {nombre}: {error}")

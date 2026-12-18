@@ -459,7 +459,7 @@ Volumen en dB → fader: se sondea cada ~1 s la ganancia de cada fuente
 ### UI → OBS (cambios de la consola aplicados a OBS):
 Fader, mute y monitoreo no esperan a OBS: el botón cambia al instante y el pedido va al servicio con hilo propio (`consola_obs/nucleo/servicio_obs.py`). Si OBS lo rechaza, se relee el estado real.
 - Al mover el fader: set_input_volume. Mientras se arrastra sólo viaja el último valor (los intermedios se descartan si OBS todavía no contestó).
-- Al mutear: set_input_muted con el estado deseado (no un toggle: dos clics rápidos no se pisan).
+- Al mutear: set_input_mute con el estado deseado (no un toggle: dos clics rápidos no se pisan).
 - Al monitorear: set_input_audio_monitor_type.
 - Al editar/cambiar filtros: set_source_filter_settings, create_source_filter, set_source_filter_enabled, remove_source_filter, set_source_filter_index.
 - Al reproducir/detener un pad: set_input_settings + trigger_media_input_action (RESTART/STOP) sobre la fuente de efectos.
