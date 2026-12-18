@@ -4,7 +4,8 @@
 Lo lanza obs_sync_panel.lua con pythonw (sin ventana, sin UAC), pero tambien
 corre a mano:  python sync_server_mini.py --dir assets --port 4456
 
-API (la MISMA que consola_obs/sync/servidor.py; todo exige X-API-Key):
+API hacia la Consola (la MISMA que consola_obs/sync/servidor.py; todo exige
+X-API-Key). NO CAMBIAR: es el protocolo con la Consola.
   GET    /ping                -> {"ok": true}
   GET    /info                -> {"root", "archivos", "version": 1}
   GET    /files               -> [{name, size, mtime, sha256}]
@@ -17,15 +18,18 @@ Discovery/vinculacion UDP 4457 (JSON, app "ConsolaOBS-sync", v 1):
   PAIR     -> PAIRED {ok}   (solo durante la ventana de 120 s, o si la clave
                              ya es la vigente)
 
-Panel local (solo 127.0.0.1):
+Panel local (solo 127.0.0.1, los POST exigen el header X-Panel):
   GET  /panel, GET /api/state
-  POST /api/ui/sync | /api/ui/pair | /api/ui/stop
-  (se aceptan además los alias sync-now / open-pairing)
+  POST /api/ui/open-pairing   abre la ventana de vinculacion (120 s)
+  POST /api/ui/check-files    comprueba archivos contra la Consola (solo lectura)
+  POST /api/ui/restart        reinicia este proceso (os.execv)
+  (el panel NO apaga el servidor: se apaga con sync.stop o Ctrl+C)
 
 Archivos junto al script:
   sync.key   clave (se genera sola la primera vez)
-  sync.stop  si existe, el servidor se cierra (lo escribe el Lua / el panel)
-  sync.pair  si existe, se reabre la ventana de vinculacion (120 s)
+  sync.peer  la Consola vinculada: {"ip", "port"} (sobrevive reinicios)
+  sync.stop  si existe, el servidor se cierra (lo escribe el Lua)
+  sync.pair  si existe, se abre la ventana de vinculacion (120 s)
   sync_server.log
 """
 import argparse
@@ -36,9 +40,12 @@ import math
 import os
 import secrets
 import socket
+import subprocess
 import sys
 import threading
 import time
+import urllib.error
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
@@ -47,11 +54,19 @@ CARPETA = os.path.dirname(os.path.abspath(__file__))
 RUTA_KEY = os.path.join(CARPETA, "sync.key")
 RUTA_STOP = os.path.join(CARPETA, "sync.stop")
 RUTA_PAIR = os.path.join(CARPETA, "sync.pair")
+RUTA_PEER = os.path.join(CARPETA, "sync.peer")
 RUTA_LOG = os.path.join(CARPETA, "sync_server.log")
 PUERTO_DISCOVERY = 4457
 APP_ID = "ConsolaOBS-sync"
 VENTANA_SEG = 120.0
-ACTIVIDAD_SEG = 600.0   # "Sincronizado" = una Consola hablo con nosotros hace menos de esto
+VERIF_SEG = 10.0        # cada cuanto se verifica en vivo a la Consola (GET /ping)
+PING_TIMEOUT = 3.0
+FILES_TIMEOUT = 300.0   # /files hashea toda la musica en la Consola: puede tardar
+RECHEQUEO_SEG = 300.0   # con el vinculo vivo, se vuelve a comprobar cada 5 min
+QUIETO_SEG = 8.0        # tras un sync de la Consola: esperar este silencio y comprobar
+# Alcance y tolerancia IGUALES a motor.py (ALCANCE_SYNC / TOL_MTIME_SEG).
+ALCANCE_SYNC = ("Sondidos_pad/", "Imagenes_pad/", "Musica/")
+TOL_MTIME_SEG = 2.0
 
 _lock_log = threading.Lock()
 
@@ -75,66 +90,385 @@ def log(msg):
 
 
 # ---------------------------------------------------------------- estado
-# REGLAS DE ESTADOS (para no repetir la confusión anterior):
-# - "waiting": nunca hubo peer (estado inicial). No hay "Vinculado" ni "Sincronizado".
-# - "pairing": ventana de vinculacion abierta (120 s). Muestra cuenta regresiva.
-# - "paired": clave aceptada y hay peer_ip conocido. Muestra "Vinculado con <IP>
-#   (ultima actividad hace Xs / ultima sincronizacion real hace Ys)".
-# - "expired": la ventana cerró y no hubo vinculación válida.
-#
-# "Sincronizado" REAL = hubo un POST /api/ui/sync que terminó OK (no un ping).
-# "Ultima actividad" = cualquier request autenticado (ping, /info, /files, etc).
-# El panel del OBS es PASIVO: no puede sincronizar solo; la sincronización
-# la inicia la Consola. El botón "Sincronizar" del panel solo recuenta archivos.
+# REGLAS DEL PANEL (todo sale de hechos verificados; no hay estados "recordados"):
+# 1. VINCULO. "ok" solo si la Consola contesta GET /ping (con X-API-Key) AHORA:
+#    se verifica cada ~10 s contra el peer (ip + puerto) que llego en el ultimo
+#    PAIR y que queda guardado en sync.peer. Sin peer guardado => "no".
+#    Peer guardado pero sin respuesta => "sin_respuesta". Ventana de vinculacion
+#    abierta (boton Vincular, 120 s) y sin vinculo verificado => "esperando".
+#    Al arrancar la ventana esta CERRADA: solo se abre a pedido.
+# 2. ARCHIVOS. "Comprobar archivos" es SOLO LECTURA: pide GET /files a la Consola
+#    y lo compara con el listado local (mismas reglas y alcance que
+#    motor.comparar, sin historial). No copia ni borra nada. Resultado:
+#    faltan_aqui (estan en la Consola y no aca), faltan_alla (estan aca y no
+#    en la Consola) y diferentes (mismo nombre, otro contenido). Un resultado
+#    solo vale mientras el vinculo siga verificado: si el vinculo cambia, vuelve
+#    a "pendiente".
+# 3. CUANDO SE COMPRUEBA SOLO: al verificarse el vinculo (PAIR nuevo, arranque o
+#    la Consola vuelve), cuando la Consola termino un sync (pidio GET /files y
+#    luego hubo QUIETO_SEG de silencio) y cada RECHEQUEO_SEG con el vinculo vivo.
+# 4. El panel solo muestra lo anterior. No hay "sincronizado" ni "ultima
+#    actividad": la sincronizacion la inicia siempre la Consola.
+def _en_alcance(nombre):
+    try:
+        return any((nombre or "").startswith(p) for p in ALCANCE_SYNC)
+    except Exception:
+        return False
+
+
+def indexar(listado):
+    """[{name, size, mtime, sha256}] -> {name: {size, mtime, sha256}}, solo lo que
+    esta dentro del alcance del sync. Ignora entradas mal formadas. Pura."""
+    res = {}
+    for d in listado or []:
+        try:
+            nombre = d["name"]
+            if not _en_alcance(nombre):
+                continue
+            res[nombre] = {"size": d.get("size"), "mtime": d.get("mtime"),
+                           "sha256": d["sha256"]}
+        except Exception:
+            continue
+    return res
+
+
+def comparar_listados(local, remoto):
+    """Comparacion de SOLO LECTURA, con las mismas reglas que motor.comparar sin
+    indice previo. `local` = esta PC (OBS), `remoto` = la Consola; ambos
+    {name: {size, mtime, sha256}} (ver indexar). Pura: sin red ni disco.
+    Devuelve listas de nombres: faltan_aqui, faltan_alla, diferentes."""
+    res = {"faltan_aqui": [], "faltan_alla": [], "diferentes": []}
+    for nombre in sorted(set(local) | set(remoto)):
+        en_l, en_r = nombre in local, nombre in remoto
+        if en_l and not en_r:
+            res["faltan_alla"].append(nombre)
+        elif en_r and not en_l:
+            res["faltan_aqui"].append(nombre)
+        else:
+            a, b = local[nombre], remoto[nombre]
+            if a["sha256"] == b["sha256"]:
+                continue
+            try:
+                if abs(float(a.get("mtime") or 0) - float(b.get("mtime") or 0)) <= TOL_MTIME_SEG \
+                        and int(a.get("size", -1)) == int(b.get("size", -2)):
+                    continue   # mismo contenido efectivo (redondeo de mtime)
+            except Exception:
+                pass
+            res["diferentes"].append(nombre)
+    return res
+
+
+def describir(aqui, alla, dif):
+    """Linea de detalle: 'faltan 3 acá, 5 allá, 2 distintos'. Pura."""
+    partes, faltan = [], []
+    if aqui:
+        faltan.append("%d acá" % aqui)
+    if alla:
+        faltan.append("%d allá" % alla)
+    if faltan:
+        verbo = "falta" if (aqui + alla) == 1 else "faltan"
+        partes.append(verbo + " " + ", ".join(faltan))
+    if dif:
+        partes.append("%d distinto%s" % (dif, "" if dif == 1 else "s"))
+    return ", ".join(partes)
+
+
+# ---- peer guardado (sync.peer)
+def guardar_peer(ip, puerto, ruta=None):
+    destino = ruta or RUTA_PEER
+    try:
+        tmp = destino + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"ip": ip, "port": int(puerto)}, f)
+        os.replace(tmp, destino)
+        return True
+    except Exception as e:
+        log("AVISO: no se pudo guardar sync.peer: %s" % e)
+        return False
+
+
+def cargar_peer(ruta=None):
+    """(ip, puerto) guardados, o ("", 0) si no hay o el archivo es invalido."""
+    try:
+        with open(ruta or RUTA_PEER, "r", encoding="utf-8") as f:
+            d = json.load(f)
+        ip = str(d.get("ip") or "").strip()
+        puerto = int(d.get("port"))
+        if ip and 0 < puerto < 65536:
+            return ip, puerto
+    except Exception:
+        pass
+    return "", 0
+
+
+def _puerto_de_mensaje(datos, defecto):
+    """Puerto HTTP de la Consola segun el mensaje PAIR (si no lo trae, el de
+    este servidor: las dos PCs usan el mismo puerto de sync). Pura."""
+    for clave in ("port", "puerto"):
+        try:
+            p = int((datos or {}).get(clave))
+            if 0 < p < 65536:
+                return p
+        except Exception:
+            continue
+    return int(defecto)
+
+
+# ---- GET autenticado a la Consola
+_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # LAN: sin proxy
+
+
+def pedir(ip, puerto, ruta, key, timeout):
+    """GET con X-API-Key. Devuelve (status, bytes). Una respuesta HTTP de error
+    (401, 500...) NO lanza: se devuelve su status. Lanza OSError/URLError si no
+    hay conexion o se agota el tiempo."""
+    req = urllib.request.Request("http://%s:%d%s" % (ip, int(puerto), ruta),
+                                 headers={"X-API-Key": key or ""}, method="GET")
+    try:
+        with _OPENER.open(req, timeout=timeout) as resp:
+            return resp.status, resp.read()
+    except urllib.error.HTTPError as e:
+        return e.code, b""
+
+
+def _causa(exc):
+    r = getattr(exc, "reason", exc)
+    if isinstance(r, (socket.timeout, TimeoutError)):
+        return "timeout"
+    if isinstance(r, ConnectionRefusedError):
+        return "rechazada"
+    return "otro"
+
+
+def _msg_sin_respuesta(ip, puerto, exc):
+    causa = _causa(exc)
+    if causa == "rechazada":
+        return ("%s:%d rechazó la conexión: la Consola no está abierta "
+                "o el puerto no coincide." % (ip, puerto))
+    if causa == "timeout":
+        return ("Sin respuesta de %s:%d: revisá el firewall del puerto %d en la PC "
+                "de la Consola." % (ip, puerto, puerto))
+    return "No se pudo hablar con %s:%d (%s)." % (ip, puerto, exc)
+
+
+def _msg_http(ip, puerto, status):
+    if status in (401, 403):
+        return "La clave no coincide con la de la Consola. Volvé a vincular."
+    return "La Consola (%s:%d) respondió con error HTTP %d." % (ip, puerto, status)
+
+
 class Estado:
-    def __init__(self, raiz, puerto, key):
+    def __init__(self, raiz, puerto, key, reloj=time.monotonic):
+        self._reloj = reloj
+        self._l = threading.RLock()
         self.raiz = raiz
         self.puerto = int(puerto)
         self.key = key
-        self.fin_ventana = time.monotonic() + VENTANA_SEG
-        self.vinculada = False
-        self.ultimo_peer = 0.0      # cualquier request autenticado
-        self.ultimo_sync_real = 0.0 # POST /api/ui/sync completado OK
+        self.fin_ventana = 0.0        # cerrada hasta que alguien apriete Vincular
         self.peer_ip = ""
+        self.peer_port = 0
+        self.peer_ok = None           # None = todavia sin verificar
+        self.peer_error = ""
+        self.archivos = self._archivos_vacio()
+        self._forzar = False          # pedido manual o de vinculo nuevo
+        self._post_sync = False       # la Consola pidio /files: comprobar al quedar quieta
+        self._ultima_act_peer = 0.0
+        self._comprobando = False
+        self.reiniciar = False
+        self.httpd = None
         self.detener = threading.Event()
+        self.despertar = threading.Event()
 
+    @staticmethod
+    def _archivos_vacio():
+        return {"estado": "pendiente", "faltan_aqui": 0, "faltan_alla": 0,
+                "diferentes": 0, "ts": None, "detalle": ""}
+
+    # --- ventana de vinculacion
     def abrir_ventana(self):
-        self.fin_ventana = time.monotonic() + VENTANA_SEG
+        with self._l:
+            self.fin_ventana = self._reloj() + VENTANA_SEG
         log("Ventana de vinculacion abierta (%d s)." % int(VENTANA_SEG))
 
+    def cerrar_ventana(self):
+        with self._l:
+            self.fin_ventana = 0.0
+
     def ventana_restante(self):
-        return max(0, int(math.ceil(self.fin_ventana - time.monotonic())))
+        with self._l:
+            return max(0, int(math.ceil(self.fin_ventana - self._reloj())))
 
-    def hay_peer(self):
-        """True si alguna vez hubo un peer autenticado (key válida)."""
-        return self.ultimo_peer > 0
+    # --- peer
+    def cargar_peer_guardado(self):
+        ip, puerto = cargar_peer()
+        with self._l:
+            self.peer_ip, self.peer_port = ip, puerto
+            self.peer_ok, self.peer_error = None, ""
+        return bool(ip)
 
-    def estado_vinculo(self):
-        """Estado para la UI del panel (waiting/pairing/paired/expired)."""
-        if self.ventana_restante() > 0:
-            return "pairing"
-        if self.vinculada and self.hay_peer():
-            return "paired"
-        if self.hay_peer():
-            # Hubo peer pero ya no está vinculado (clave cambió, etc.)
-            return "expired"
-        return "waiting"
+    def registrar_peer(self, ip, puerto):
+        """PAIR exitoso: se guarda la Consola, se cierra la ventana y se pide
+        verificar ya (la comprobacion de archivos sale sola al verificarse)."""
+        with self._l:
+            self.peer_ip, self.peer_port = ip, int(puerto)
+            self.peer_ok, self.peer_error = None, ""
+            self.archivos = self._archivos_vacio()
+            self.fin_ventana = 0.0
+        guardar_peer(ip, puerto)
+        log("Vinculada con la Consola %s:%d." % (ip, int(puerto)))
+        self.despertar.set()
+
+    def vinculo(self):
+        """no | esperando | ok | sin_respuesta"""
+        with self._l:
+            if self.ventana_restante() > 0 and self.peer_ok is not True:
+                return "esperando"
+            if not self.peer_ip:
+                return "no"
+            return "ok" if self.peer_ok is True else "sin_respuesta"
+
+    def verificar_peer(self, http=None):
+        """GET /ping al peer guardado. Actualiza peer_ok/peer_error."""
+        http = http or pedir
+        with self._l:
+            ip, puerto, key = self.peer_ip, self.peer_port, self.key
+        if not ip:
+            return None
+        try:
+            status, _cuerpo = http(ip, puerto, "/ping", key, PING_TIMEOUT)
+            ok = (status == 200)
+            error = "" if ok else _msg_http(ip, puerto, status)
+        except Exception as e:
+            ok, error = False, _msg_sin_respuesta(ip, puerto, e)
+        with self._l:
+            if (ip, puerto) != (self.peer_ip, self.peer_port):
+                return None           # cambio el peer mientras se verificaba
+            previo = self.peer_ok
+            self.peer_ok, self.peer_error = ok, error
+            if previo is not ok:
+                # el vinculo cambio: lo comprobado antes ya no vale
+                self.archivos = self._archivos_vacio()
+        if previo is not ok:
+            log("Vinculo con %s:%d: %s" % (ip, puerto, "verificado" if ok else "SIN RESPUESTA (%s)" % error))
+        return ok
+
+    # --- archivos
+    def nota_actividad_peer(self, ruta, metodo):
+        """La Consola nos pidio algo (autenticado). GET /files = empezo un sync."""
+        with self._l:
+            self._ultima_act_peer = self._reloj()
+            if metodo == "GET" and ruta == "/files":
+                self._post_sync = True
+
+    def pedir_comprobacion(self):
+        """Pedido manual. Devuelve (ok, detalle)."""
+        with self._l:
+            if self.peer_ok is not True:
+                return False, "Primero vinculá"
+            self._forzar = True
+        self.despertar.set()
+        return True, ""
+
+    def toca_comprobar(self):
+        with self._l:
+            if self.peer_ok is not True or self._comprobando:
+                return False
+            ahora = self._reloj()
+            a = self.archivos
+            if self._forzar or a["estado"] == "pendiente":
+                return True
+            if self._post_sync and ahora - self._ultima_act_peer >= QUIETO_SEG:
+                return True
+            return a["ts"] is not None and ahora - a["ts"] >= RECHEQUEO_SEG
+
+    def comprobar_archivos(self, http=None, listar_local=None):
+        """Comprobacion de SOLO LECTURA contra la Consola. Devuelve True si
+        corrio. Nunca lanza."""
+        http = http or pedir
+        listar_local = listar_local or listar
+        with self._l:
+            if self.peer_ok is not True or self._comprobando:
+                return False
+            self._comprobando = True
+            self._forzar = False
+            self._post_sync = False
+            ip, puerto, key, raiz = self.peer_ip, self.peer_port, self.key, self.raiz
+            self.archivos = dict(self._archivos_vacio(), estado="comprobando")
+        res = {"estado": "error", "faltan_aqui": 0, "faltan_alla": 0, "diferentes": 0,
+               "detalle": ""}
+        nombres = None
+        try:
+            status, cuerpo = http(ip, puerto, "/files", key, FILES_TIMEOUT)
+            if status != 200:
+                res["detalle"] = _msg_http(ip, puerto, status)
+            else:
+                remoto = indexar(json.loads(cuerpo.decode("utf-8")))
+                local = indexar(listar_local(raiz))
+                dif = comparar_listados(local, remoto)
+                nombres = dif
+                aqui, alla, nd = (len(dif["faltan_aqui"]), len(dif["faltan_alla"]),
+                                  len(dif["diferentes"]))
+                res.update(estado="ok" if not (aqui or alla or nd) else "diferencias",
+                           faltan_aqui=aqui, faltan_alla=alla, diferentes=nd,
+                           detalle=describir(aqui, alla, nd))
+        except (ValueError, KeyError, TypeError) as e:
+            res["detalle"] = "La Consola mandó un listado inválido (%s)." % e
+        except Exception as e:
+            res["detalle"] = _msg_sin_respuesta(ip, puerto, e)
+        with self._l:
+            self._comprobando = False
+            if (ip, puerto) == (self.peer_ip, self.peer_port) and self.peer_ok is True:
+                self.archivos = dict(res, ts=self._reloj())
+        log("Comprobar archivos: %s %s" % (res["estado"], res["detalle"]))
+        try:
+            for clave, titulo in (("faltan_aqui", "faltan acá"), ("faltan_alla", "faltan allá"),
+                                  ("diferentes", "distintos")):
+                lista = (nombres or {}).get(clave) or []
+                if lista:
+                    log("  %s: %s%s" % (titulo, ", ".join(lista[:15]),
+                                        " (+%d más)" % (len(lista) - 15) if len(lista) > 15 else ""))
+        except Exception:
+            pass
+        return True
+
+    # --- reinicio
+    def solicitar_reinicio(self):
+        """Marca el reinicio y detiene el servidor; main() re-ejecuta el proceso."""
+        self.reiniciar = True
+        self.detener.set()
+        h = self.httpd
+        if h is not None:
+            threading.Thread(target=h.shutdown, daemon=True, name="reinicio").start()
 
     def instantanea(self):
-        ahora = time.monotonic()
-        return {
-            "running": True,
-            "ip": ip_lan(),
-            "port": self.puerto,
-            "key": self.key,
-            "path": self.raiz,
-            "pair_state": self.estado_vinculo(),
-            "pair_remaining": self.ventana_restante(),
-            "synced": self.ultimo_sync_real > 0,  # hubó sync real al menos una vez
-            "peer": self.peer_ip,
-            "last_activity_secs": int(ahora - self.ultimo_peer) if self.ultimo_peer > 0 else None,
-            "last_sync_secs": int(ahora - self.ultimo_sync_real) if self.ultimo_sync_real > 0 else None,
-        }
+        with self._l:
+            v = self.vinculo()
+            ahora = self._reloj()
+            a = self.archivos
+            hace = None
+            if a["ts"] is not None and a["estado"] in ("ok", "diferencias", "error"):
+                hace = max(0, int(ahora - a["ts"]))
+            return {
+                "running": True,
+                "ip": ip_lan(),
+                "port": self.puerto,
+                "key": self.key,
+                "path": self.raiz,
+                "vinculo": v,
+                "peer": self.peer_ip,
+                "peer_port": self.peer_port,
+                "peer_error": self.peer_error if v == "sin_respuesta" else "",
+                "verificando": bool(self.peer_ip) and self.peer_ok is None,
+                "ventana_restante": self.ventana_restante(),
+                "archivos": {
+                    "estado": a["estado"] if v == "ok" else "pendiente",
+                    "faltan_aqui": a["faltan_aqui"],
+                    "faltan_alla": a["faltan_alla"],
+                    "diferentes": a["diferentes"],
+                    "hace_seg": hace if v == "ok" else None,
+                    "detalle": a["detalle"] if v == "ok" else "",
+                },
+            }
 
 
 def ip_lan():
@@ -272,16 +606,16 @@ def _intentar_vinculo(estado, datos):
         return False, "Pedido sin clave."
     try:
         if hmac.compare_digest(nueva.encode("utf-8"), (estado.key or "").encode("utf-8")):
-            estado.vinculada = True      # ya era la clave vigente: confirmada
+            estado.cerrar_ventana()      # ya era la clave vigente: confirmada
             return True, ""
     except Exception:
         pass
     if estado.ventana_restante() <= 0:
-        return False, ("Ventana de vinculacion cerrada (120 s). En OBS: Herramientas > "
-                       "Scripts > ConsolaOBS Sync > VINCULAR, y probar de nuevo.")
+        return False, ("La ventana de vinculacion esta cerrada. En el panel del servidor "
+                       "(PC del OBS) apreta Vincular (o en OBS: Herramientas > Scripts > "
+                       "ConsolaOBS Sync > VINCULAR) y proba de nuevo.")
     estado.key = nueva
-    estado.vinculada = True
-    estado.fin_ventana = 0.0             # se cierra la ventana al vincular
+    estado.cerrar_ventana()              # se cierra la ventana al vincular
     log("Vinculacion automatica: clave adoptada%s." %
         ("" if guardar_key(nueva) else " (no se pudo guardar, vale esta sesion)"))
     return True, ""
@@ -321,6 +655,9 @@ def iniciar_discovery(estado, puerto_disc=PUERTO_DISCOVERY):
                     log("DISCOVER de %s -> HELLO" % origen[0])
                 elif tipo == "PAIR":
                     ok, motivo = _intentar_vinculo(estado, datos)
+                    if ok:
+                        # peer = quien mando el PAIR (ip de origen) + su puerto HTTP
+                        estado.registrar_peer(origen[0], _puerto_de_mensaje(datos, estado.puerto))
                     resp = {"t": "PAIRED", "app": APP_ID, "v": 1, "ok": bool(ok)}
                     if motivo:
                         resp["motivo"] = motivo
@@ -335,7 +672,9 @@ def iniciar_discovery(estado, puerto_disc=PUERTO_DISCOVERY):
         except Exception:
             pass
 
-    threading.Thread(target=_correr, daemon=True, name="discovery").start()
+    hilo = threading.Thread(target=_correr, daemon=True, name="discovery")
+    hilo.start()
+    return hilo
 
 
 # ---------------------------------------------------------------- HTTP
@@ -367,16 +706,20 @@ def crear_handler(estado):
             except Exception:
                 ok = False
             if ok and not self._es_local():
-                estado.ultimo_peer = time.monotonic()
-                estado.peer_ip = self.client_address[0]
+                # solo se anota que la Consola hablo (para detectar fin de sync);
+                # el peer vinculado lo fija unicamente un PAIR / sync.peer
+                estado.nota_actividad_peer(urlparse(self.path).path, self.command)
             return ok
 
         def _panel_ok(self, es_post=False):
             if not self._es_local() or not self._host_ok():
                 self._json(403, {"detail": "solo local"})
                 return False
-            # El panel aprobado no manda X-Panel: basta con que sea local.
-            # Se acepta el header igual si lo mandara un cliente anterior.
+            # Los POST del panel exigen X-Panel: una pagina web cualquiera no puede
+            # mandarlo hacia 127.0.0.1 sin permiso (el navegador pide preflight).
+            if es_post and not (self.headers.get("X-Panel") or "").strip():
+                self._json(403, {"detail": "falta X-Panel"})
+                return False
             return True
 
         def _json(self, codigo, obj):
@@ -472,27 +815,16 @@ def crear_handler(estado):
             if ruta.startswith("/api/ui/"):
                 if not self._panel_ok(es_post=True):
                     return
-                if ruta in ("/api/ui/sync", "/api/ui/sync-now"):
-                    try:
-                        n = contar(estado.raiz)
-                        threading.Thread(target=listar, args=(estado.raiz,),
-                                         daemon=True).start()   # precalienta hashes
-                    except Exception:
-                        n = -1
-                    # Marcar sync real completado (el panel de la Consola llama acá)
-                    estado.ultimo_sync_real = time.monotonic()
-                    self._json(200, {"ok": True, "archivos": n,
-                                     "peer": estado.peer_ip})
-                elif ruta in ("/api/ui/pair", "/api/ui/open-pairing"):
+                if ruta in ("/api/ui/open-pairing", "/api/ui/pair"):
                     estado.abrir_ventana()
                     self._json(200, {"ok": True, **estado.instantanea()})
-                elif ruta == "/api/ui/stop":
-                    try:
-                        with open(RUTA_STOP, "w") as f:
-                            f.write("1")
-                    except Exception:
-                        pass
+                elif ruta == "/api/ui/check-files":
+                    ok, detalle = estado.pedir_comprobacion()
+                    self._json(200 if ok else 409, {"ok": ok, "detalle": detalle})
+                elif ruta == "/api/ui/restart":
                     self._json(200, {"ok": True})
+                    log("Reinicio pedido desde el panel.")
+                    estado.solicitar_reinicio()
                 else:
                     self._json(404, {"detail": "No existe"})
                 return
@@ -568,7 +900,7 @@ class Servidor(ThreadingHTTPServer):
 
 
 def _vigilante(estado, httpd):
-    """Mira sync.stop (cerrar) y sync.pair (reabrir vinculacion)."""
+    """Mira sync.stop (cerrar) y sync.pair (abrir la ventana de vinculacion)."""
     while not estado.detener.is_set():
         try:
             if os.path.exists(RUTA_STOP):
@@ -589,6 +921,46 @@ def _vigilante(estado, httpd):
         except Exception:
             pass
         estado.detener.wait(0.5)
+
+
+def _verificador(estado):
+    """Cada VERIF_SEG (o apenas se lo pide) verifica a la Consola y, si toca,
+    lanza la comprobacion de archivos en otro hilo (/files puede tardar)."""
+    while not estado.detener.is_set():
+        try:
+            estado.verificar_peer()
+            if estado.toca_comprobar():
+                threading.Thread(target=estado.comprobar_archivos, daemon=True,
+                                 name="comprobar").start()
+        except Exception as e:
+            log("Verificador: %s" % e)
+        estado.despertar.wait(VERIF_SEG)
+        estado.despertar.clear()
+
+
+def _args_reinicio(argv, exe, windows):
+    """Argumentos para re-ejecutar este mismo proceso. En Windows os.execv no
+    entrecomilla: se hace a mano para rutas con espacios. Pura."""
+    args = [exe] + list(argv)
+    if windows:
+        args = [('"%s"' % a) if (" " in a and not a.startswith('"')) else a for a in args]
+    return args
+
+
+def _reejecutar():
+    """Reemplaza este proceso por uno nuevo con los mismos argumentos."""
+    exe = sys.executable
+    argv = [os.path.abspath(sys.argv[0])] + sys.argv[1:]
+    args = _args_reinicio(argv, exe, os.name == "nt")
+    log("Reiniciando: %s" % " ".join(args))
+    try:
+        os.execv(exe, args)
+    except Exception as e:
+        log("execv fallo (%s); se intenta lanzar un proceso nuevo." % e)
+        try:
+            subprocess.Popen([exe] + argv)
+        except Exception as e2:
+            log("No se pudo reiniciar: %s" % e2)
 
 
 def main(argv=None):
@@ -615,23 +987,35 @@ def main(argv=None):
     except OSError as e:
         log("No se pudo abrir el puerto %s: %s (ya hay un servidor andando?)" % (args.port, e))
         return 1
-    log("Sirviendo %s en el puerto %s (clave: %s). Vinculacion abierta %d s." %
-        (raiz, args.port, origen, int(VENTANA_SEG)))
-    iniciar_discovery(estado)
+    estado.httpd = httpd
+    if estado.cargar_peer_guardado():
+        log("Consola guardada: %s:%d (se verifica en vivo)." % (estado.peer_ip, estado.peer_port))
+    log("Sirviendo %s en el puerto %s (clave: %s). Vinculacion cerrada: se abre desde el panel." %
+        (raiz, args.port, origen))
+    hilo_disc = iniciar_discovery(estado)
     threading.Thread(target=listar, args=(raiz,), daemon=True, name="precalentar").start()
     threading.Thread(target=_vigilante, args=(estado, httpd), daemon=True,
                      name="vigilante").start()
+    threading.Thread(target=_verificador, args=(estado,), daemon=True,
+                     name="verificador").start()
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
         estado.detener.set()
+        estado.despertar.set()
         try:
             httpd.server_close()
         except Exception:
             pass
+        try:
+            hilo_disc.join(2.0)      # suelta el UDP 4457 antes de reiniciar
+        except Exception:
+            pass
         log("Servidor detenido.")
+    if estado.reiniciar:
+        _reejecutar()
     return 0
 
 
@@ -645,6 +1029,7 @@ PANEL_HTML = r"""<!doctype html><html lang="es"><head><meta charset="utf-8"><tit
   --idle:#3C404D;
   --idleh:#4A4F5E;
   --ok:#5CB85C;
+  --warn:#E0A83A;
   --err:#E0534F;
   --tx:#D0D0D0;
   --tx2:#8A8A8A;
@@ -662,102 +1047,149 @@ html,body{margin:0;background:var(--bg);color:var(--tx);font:13px "Segoe UI",sys
 #route:empty{display:none}
 button{border:0;border-radius:4px;font:600 13px "Segoe UI",system-ui,sans-serif;cursor:pointer;transition:background .15s,color .15s}
 button:disabled{opacity:.4;cursor:not-allowed}
-.main{width:100%;height:40px;font-size:14px;background:var(--idle);color:var(--tx2)}
+.main{width:100%;height:40px;font-size:14px;background:var(--idle);color:var(--tx2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:0 10px}
 .main:hover:not(:disabled){background:var(--idleh);color:var(--tx)}
-.main.pri{background:var(--pri);color:#fff}
-.main.pri:hover:not(:disabled){background:var(--prih)}
-.row{display:flex;gap:8px}
-.sec{flex:1;height:32px;background:var(--idle);color:var(--tx)}
+.main.wait{cursor:default}
+.main.ok{background:var(--ok);color:#12210f;cursor:default}
+.main.warn{background:var(--warn);color:#2a1d05}
+.main.warn:hover:not(:disabled){background:#ECB64A;color:#2a1d05}
+.row{display:flex;gap:8px;align-items:center}
+.sec{flex:1;min-width:0;height:32px;font-size:12px;background:var(--idle);color:var(--tx);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:0 8px}
 .sec:hover:not(:disabled){background:var(--idleh)}
-.sec.ok{color:var(--ok)}
-#stop:hover:not(:disabled){color:var(--err)}
-#pairinfo{font:11px "Segoe UI",system-ui,sans-serif;color:var(--tx2);margin-top:4px;line-height:1.3}
-#pairinfo .peer{color:var(--tx);font-weight:600}
-#pairinfo .dim{color:var(--tx2)}
+.sec.ok{background:var(--ok);color:#12210f}
+.sec.ok:hover:not(:disabled){background:#6CC86C}
+.sec.warn{background:var(--warn);color:#2a1d05}
+.sec.warn:hover:not(:disabled){background:#ECB64A}
+.mini{flex-shrink:0;height:24px;padding:0 8px;font-size:11px;font-weight:400;background:transparent;color:var(--tx2);border:1px solid var(--bd)}
+.mini:hover:not(:disabled){color:var(--tx);background:var(--idle)}
+.mini.arm{color:#fff;background:var(--err);border-color:var(--err)}
+#hint,#detail{font:11px "Segoe UI",system-ui,sans-serif;color:var(--tx2);line-height:1.3;margin-top:-4px}
+#hint:empty,#detail:empty{display:none}
 </style></head><body>
 <div class="wrap">
   <div class="status"><i class="dot" id="dot"></i><span id="st">Cargando</span><span id="key" title="Copiar clave"></span></div>
   <div id="route"></div>
-  <button class="main" id="sync" onclick="doSync()" title="La sincronización la inicia la Consola. Este botón solo recuenta archivos en el servidor.">Recuento de archivos</button>
-  <div id="pairinfo"></div>
+  <button class="main" id="pair" onclick="onPair()">Vincular</button>
+  <div id="hint"></div>
   <div class="row">
-    <button class="sec" id="pair" onclick="post('pair')">Vincular</button>
-    <button class="sec" id="stop" onclick="post('stop')">Detener</button>
+    <button class="sec" id="chk" onclick="onCheck()" disabled>Comprobar archivos</button>
+    <button class="mini" id="rst" onclick="onRestart()" title="Reinicia el servidor de sync (pide confirmación)">Reiniciar servidor</button>
   </div>
+  <div id="detail"></div>
 </div>
 <script>
 const $=id=>document.getElementById(id);
-const post=(p,b)=>fetch("/api/ui/"+p,{method:"POST",body:JSON.stringify(b||{})}).then(r=>r.json());
-let fullKey="";
-function fmtSecs(secs){
-  if(secs===null||secs===undefined||secs<0) return "—";
-  if(secs<60) return secs+"s";
-  if(secs<3600) return Math.floor(secs/60)+"m "+(secs%60)+"s";
-  return Math.floor(secs/3600)+"h "+Math.floor((secs%3600)/60)+"m";
+const post=p=>fetch("/api/ui/"+p,{method:"POST",headers:{"X-Panel":"1"},body:"{}"}).then(r=>r.json().catch(()=>({})));
+let fullKey="",last=null,armed=0,restarting=false,sawDown=false,restartAt=0;
+function hace(s){
+  if(s===null||s===undefined||s<0)return "";
+  if(s<10)return "hace un momento";
+  if(s<60)return "hace "+s+" s";
+  if(s<3600)return "hace "+Math.floor(s/60)+" min";
+  return "hace "+Math.floor(s/3600)+" h";
 }
-async function doSync(){
-  try{await post("sync")}catch(e){}
-  tick();
+function copiar(txt){
+  try{return navigator.clipboard.writeText(txt)}catch(e){}
+  return new Promise((ok,no)=>{
+    try{const t=document.createElement("textarea");t.value=txt;document.body.appendChild(t);t.select();
+    const r=document.execCommand("copy");t.remove();r?ok():no()}catch(e){no()}
+  });
 }
 $("key").onclick=()=>{
   if(!fullKey)return;
   const k=$("key"),t=k.textContent;
-  try{navigator.clipboard.writeText(fullKey).then(()=>{k.textContent="copiada";setTimeout(()=>k.textContent=t,1000)})}catch(e){}
+  copiar(fullKey).then(()=>{k.textContent="copiada";setTimeout(()=>k.textContent=t,1000)}).catch(()=>{});
 };
+function onPair(){
+  if(!last)return;
+  if(last.vinculo==="no"||(last.vinculo==="sin_respuesta"&&!last.verificando))post("open-pairing").then(tick).catch(()=>{});
+}
+function onCheck(){post("check-files").then(tick).catch(()=>{})}
+function disarm(){armed=0;pintarReiniciar()}
+function onRestart(){
+  if(restarting)return;
+  if(!armed){armed=setTimeout(disarm,4000);pintarReiniciar();return}
+  clearTimeout(armed);armed=0;
+  restarting=true;sawDown=false;restartAt=Date.now();
+  pintarReiniciar();
+  post("restart").catch(()=>{});
+}
+function pintarReiniciar(){
+  const b=$("rst");
+  b.disabled=restarting;
+  b.className="mini"+(armed?" arm":"");
+  b.textContent=restarting?"Reiniciando…":armed?"¿Seguro? Confirmar":"Reiniciar servidor";
+}
+function pintar(s){
+  const v=s.vinculo,a=s.archivos||{},peer=s.peer||"";
+  $("dot").className="dot on";
+  $("st").textContent="Servidor activo";
+  $("st").title=s.ip+":"+s.port;
+  fullKey=s.key||"";
+  $("key").textContent=fullKey?fullKey.slice(0,6)+"…":"";
+  const route=s.path||"";
+  $("route").textContent=route;$("route").title=route;
+
+  const m=$("pair");let hint="";
+  m.disabled=false;m.title="";
+  if(v==="ok"){
+    m.className="main ok";m.textContent="✓ Vinculado con "+peer;
+    m.title="Verificado en vivo: la Consola contesta";
+  }else if(v==="esperando"){
+    m.className="main wait";m.textContent="Esperando a la consola… ("+s.ventana_restante+" s)";
+    hint="En la Consola: BUSCAR PCS y VINCULAR";
+  }else if(v==="sin_respuesta"&&s.verificando){
+    m.className="main wait";m.textContent="Verificando "+peer+"…";
+  }else if(v==="sin_respuesta"){
+    m.className="main warn";m.textContent="Sin respuesta de "+peer;
+    m.title="Click para volver a vincular";
+    hint=(s.peer_error||"La Consola no contesta.")+" Click para volver a vincular.";
+  }else{
+    m.className="main";m.textContent="Vincular";
+    m.title="Abre la vinculación por 120 s";
+  }
+  $("hint").textContent=hint;
+
+  const c=$("chk");let det="";
+  c.disabled=false;
+  if(v!=="ok"){
+    c.className="sec";c.disabled=true;c.textContent="Comprobar archivos";
+    c.title=(v==="sin_respuesta")?(s.verificando?"Verificando la Consola…":"La Consola no responde"):"Primero vinculá";
+  }else{
+    c.title="Compara los archivos con la Consola (no copia ni borra nada)";
+    if(a.estado==="ok"){
+      c.className="sec ok";c.textContent="✓ Archivos al día";det="Comprobado "+hace(a.hace_seg);
+    }else if(a.estado==="diferencias"){
+      const n=(a.faltan_aqui||0)+(a.faltan_alla||0)+(a.diferentes||0);
+      c.className="sec warn";c.textContent="Faltan "+n;det=a.detalle||"";
+    }else if(a.estado==="comprobando"){
+      c.className="sec";c.disabled=true;c.textContent="Comprobando…";
+    }else if(a.estado==="error"){
+      c.className="sec warn";c.textContent="No se pudo comprobar";det=a.detalle||"";
+    }else{
+      c.className="sec";c.textContent="Comprobar archivos";
+    }
+  }
+  $("detail").textContent=det;
+  pintarReiniciar();
+}
+function sinConexion(){
+  $("dot").className="dot";
+  $("st").textContent=restarting?"Reiniciando…":"Sin conexión";
+  $("pair").disabled=true;$("chk").disabled=true;
+  $("hint").textContent="";$("detail").textContent="";
+}
 async function tick(){
   try{
     const s=await (await fetch("/api/state")).json();
-    if(!s.running){
-      $("dot").className="dot";
-      $("st").textContent="Sin conexión";
-      $("sync").disabled=true;
-      $("pair").disabled=true;
-      $("stop").disabled=true;
-      $("pairinfo").textContent="";
-      return;
+    if(!s.running)throw 0;
+    if(restarting){
+      if(sawDown||Date.now()-restartAt>20000){restarting=false}
     }
-    $("dot").className="dot on";
-    $("st").textContent="Servidor activo";
-    $("st").title=s.ip+":"+s.port;
-    $("sync").disabled=false;
-    $("pair").disabled=false;
-    $("stop").disabled=false;
-    fullKey=s.key||"";
-    $("key").textContent=fullKey?fullKey.slice(0,6)+"…":"";
-    const route=s.path||s.route||s.dir||s.folder||"";
-    $("route").textContent=route;
-    $("route").title=route;
-    const ps=s.pair_state;
-    let pairHtml="";
-    if(ps==="waiting"){
-      pairHtml='<span class="dim">Esperando consola…</span>';
-      $("pair").className="sec";
-      $("pair").textContent="Vincular";
-    }else if(ps==="pairing"){
-      pairHtml='<span class="dim">Ventana de vinculaci&oacute;n abierta</span> ('+s.pair_remaining+'s)';
-      $("pair").className="sec";
-      $("pair").textContent="Vinculando "+s.pair_remaining+"s";
-    }else if(ps==="paired"){
-      let partes=[];
-      if(s.peer) partes.push('<span class="peer">'+s.peer+'</span>');
-      if(s.last_activity_secs!==null) partes.push('&uacute;ltima actividad hace '+fmtSecs(s.last_activity_secs));
-      if(s.last_sync_secs!==null) partes.push('<span class="ok">&uacute;ltima sincronizaci&oacute;n real hace '+fmtSecs(s.last_sync_secs)+'</span>');
-      pairHtml='Vinculado con '+partes.join(' · ');
-      $("pair").className="sec ok";
-      $("pair").textContent="Vinculado ✓";
-    }else{ // expired
-      pairHtml='<span class="dim">Vinculaci&oacute;n expirada</span>';
-      $("pair").className="sec";
-      $("pair").textContent="Vincular";
-    }
-    $("pairinfo").innerHTML=pairHtml;
+    last=s;pintar(s);
   }catch(e){
-    $("dot").className="dot";
-    $("st").textContent="Sin conexi&oacute;n";
-    $("sync").disabled=true;
-    $("pair").disabled=true;
-    $("stop").disabled=true;
-    $("pairinfo").textContent="";
+    if(restarting)sawDown=true;
+    last=null;sinConexion();
   }
 }
 tick();setInterval(tick,1000);

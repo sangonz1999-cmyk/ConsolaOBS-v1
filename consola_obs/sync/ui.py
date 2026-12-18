@@ -482,13 +482,11 @@ def vincular_ahora():
         def _terminar():
             try:
                 if ok:
-                    E.etiqueta_sync_estado.config(
-                        text=f"Vinculada con {ip} ✓ (clave guardada, es una sola vez).",
-                        fg="#2fd693")
-                    messagebox.showinfo(
-                        "Vinculada",
-                        f"La otra PC aceptó y adoptó tu clave.\n\n"
-                        "Ya podés apretar 🔄 SINCRONIZAR cuando quieras.")
+                    # planificar() lee la IP de la config guardada: si se escribió
+                    # a mano en el campo, hay que guardarla antes de comprobar.
+                    cfg_sync.guardar({"ip_remota": ip})
+                    E.etiqueta_sync_estado.config(text="Vinculada ✓", fg="#2fd693")
+                    _comprobar_tras_vinculo()
                 else:
                     E.etiqueta_sync_estado.config(text="No se pudo vincular.", fg="#ff5d6c")
                     messagebox.showwarning("Vincular", motivo)
@@ -499,6 +497,44 @@ def vincular_ahora():
         except Exception:
             pass
 
+    threading.Thread(target=_correr, daemon=True).start()
+
+
+def resumen_plan(plan):
+    """'Archivos: N por subir, M por bajar' a partir del plan de planificar().
+    Pura (solo cuenta; no toca nada)."""
+    return "Archivos: %d por subir, %d por bajar" % (
+        len((plan or {}).get("subir") or []), len((plan or {}).get("bajar") or []))
+
+
+def _comprobar_tras_vinculo():
+    """Tras un VINCULAR exitoso: planificar() en hilo (SOLO LECTURA: no copia ni
+    borra nada) y mostrar cuántos archivos quedan por subir / bajar."""
+    def _poner(texto, color):
+        try:
+            E.ventana.after(0, lambda: E.etiqueta_sync_estado.config(text=texto, fg=color))
+        except Exception:
+            pass
+
+    def _log(linea):
+        try:
+            mod_red.log_conexion("SYNC", linea)
+        except Exception:
+            pass
+
+    def _correr():
+        try:
+            plan, _ctx = motor_sync.planificar(log=_log)
+        except Exception as e:
+            _log(f"Sync: no se pudo comprobar archivos tras vincular: {e}")
+            _poner("Vinculada ✓ · no se pudo comprobar archivos (ver registro)", "#ffb84d")
+            return
+        _poner("Vinculada ✓ · " + resumen_plan(plan), "#2fd693")
+
+    try:
+        E.etiqueta_sync_estado.config(text="Vinculada ✓ · comprobando archivos…", fg="#2fd693")
+    except Exception:
+        pass
     threading.Thread(target=_correr, daemon=True).start()
 
 
