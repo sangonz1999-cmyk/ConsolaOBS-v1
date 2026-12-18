@@ -111,16 +111,45 @@ def _estilo_ruta_obs(base):
 def _unir_ruta_obs(base, relativa):
     """Une base + relativa usando el estilo correcto del OBS (no el de
     la consola). Devuelve ruta con separador '/' (aceptado por OBS en
-    ambos sistemas). Nunca lanza; si falla, cae a join simple."""
+    ambos sistemas). Nunca lanza; si falla, cae a join simple.
+
+    Si `relativa` es absoluta (empieza con / o \\, o con letra de unidad),
+    NO unir: devuelve "" y loguea que el archivo está fuera de assets.
+    """
     try:
+        rel_raw = str(relativa or "")
+        # Detectar si la relativa es absoluta (ruta completa, no dentro de assets)
+        # ANTES de normalizar, porque lstrip quitaría el '/' inicial
+        if (not rel_raw
+                or rel_raw.startswith("/")
+                or rel_raw.startswith("\\")
+                or re.match(r"^[A-Za-z]:", rel_raw)):
+            try:
+                mod_red.log_conexion(
+                    "BASE_OBS",
+                    f"Archivo fuera de assets (relativa absoluta '{relativa}'): no se une a base '{base}'")
+            except Exception:
+                pass
+            return ""
+        # Normalizar relativas: quitar separadores iniciales y backslashes
+        rel = rel_raw.replace("\\", "/").lstrip("/")
+        # Detectar rutas con .. (intentan salir de assets)
+        if rel.startswith(".."):
+            try:
+                mod_red.log_conexion(
+                    "BASE_OBS",
+                    f"Archivo fuera de assets (relativa con '..' '{relativa}'): no se une a base '{base}'")
+            except Exception:
+                pass
+            return ""
         estilo = _estilo_ruta_obs(base)
         if estilo == "posix":
-            return str(PurePosixPath(base) / relativa).replace("\\", "/")
+            return str(PurePosixPath(base) / rel).replace("\\", "/")
         else:
-            return str(PureWindowsPath(base) / relativa).replace("\\", "/")
+            return str(PureWindowsPath(base) / rel).replace("\\", "/")
     except Exception:
         # Fallback seguro: normalizar a '/'
-        return os.path.join(base, relativa).replace("\\", "/")
+        return os.path.join(base, str(relativa).replace("\\", "/")).replace("\\", "/")
 
 
 def _base_valida_para_obs(base, plataforma):
@@ -450,6 +479,22 @@ def resolver_para_obs(ruta_local):
             return ""
         if not _es_ruta_absoluta_obs(base):
             # Base inválida: no es absoluta
+            try:
+                mod_red.log_conexion(
+                    "BASE_OBS",
+                    f"Carpeta OBS guardada ('{base}') no es una ruta absoluta: no se escribe nada")
+            except Exception:
+                pass
+            return ""
+        # Validar que la base coincida con la plataforma del OBS remoto
+        motivo = _base_valida_para_obs(base, _plataforma_obs())
+        if motivo:
+            try:
+                mod_red.log_conexion(
+                    "BASE_OBS",
+                    f"Carpeta OBS guardada ('{base}') no sirve para el OBS remoto ({motivo}): no se escribe nada")
+            except Exception:
+                pass
             return ""
         rel = relativizar(ruta_local)
         return _unir_ruta_obs(base, rel)

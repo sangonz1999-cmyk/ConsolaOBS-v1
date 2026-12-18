@@ -541,7 +541,7 @@ def main():
 
     def _refrescar_hint_base_obs():
         # Hint inline: si el OBS es remoto y la base no sirve, avisa CLARO.
-        # Si no hay base para OBS remoto: advertencia ROJA persistente.
+        # Si no hay base para OBS remoto O base inválida para la plataforma: advertencia ROJA.
         try:
             etiqueta = E._etiqueta_base_obs
         except Exception:
@@ -559,9 +559,13 @@ def main():
         except Exception:
             remoto = False
         try:
+            # Detectar si es error de plataforma (base puesta pero no sirve para el OBS remoto)
+            es_error_plataforma = motivo and motivo != "está vacía" and (
+                "linux" in motivo.lower() or "mac" in motivo.lower() or "windows" in motivo.lower()
+            )
             if motivo == "está vacía":
                 if remoto:
-                    # OBS remoto SIN base: AVISO FUERTE
+                    # OBS remoto SIN base: AVISO FUERTE ROJO
                     etiqueta.config(
                         text="⚠ OBS EN OTRA PC SIN CARPETA OBS: los sonidos NO van a sonar. "
                              "Sincronizá una vez (se detecta sola) o escribí la ruta de "
@@ -575,6 +579,13 @@ def main():
                              "assets de esa PC (se guarda sola).",
                         fg="#8fa0bd",
                     )
+            elif es_error_plataforma:
+                # Base puesta pero NO sirve para la plataforma del OBS: ROJO FUERTE
+                etiqueta.config(
+                    text=f"⚠ Carpeta OBS {motivo}: los sonidos NO van a sonar. "
+                         "Corregila acá arriba (ej: /home/.../assets para Linux, D:\\... para Windows).",
+                    fg="#ff5d6c",
+                )
             elif motivo:
                 etiqueta.config(
                     text=f"Carpeta OBS {motivo}: el stream queda mudo. "
