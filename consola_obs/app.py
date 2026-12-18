@@ -602,8 +602,37 @@ def main():
     # el OBS está en OTRA pc. No se puede explorar el disco remoto,
     # así que se escribe/pega a mano UNA vez y queda guardada (ej:
     # D:\ConsolaOBS\assets). En la misma PC se ignora.
-    E.entrada_base_obs = mod_ui_cabecera._entrada_menu(mod_ui_cabecera._fila_menu("Carpeta OBS"))
+    _fila_base_obs = mod_ui_cabecera._fila_menu("Carpeta OBS")
+    E.entrada_base_obs = mod_ui_cabecera._entrada_menu(_fila_base_obs)
     E.entrada_base_obs.insert(0, E.config_interfaz_previa.get("carpeta_base_obs", ""))
+
+    def _probar_ruta():
+        """Comprueba la ruta escrita contra lo que OBS está usando de
+        verdad y deja las 3 rutas en config/diagnostico_rutas.txt."""
+        try:
+            texto = (E.entrada_base_obs.get() or "").strip()
+        except Exception:
+            texto = ""
+        try:
+            ok, mensaje = mod_rutas_obs.probar_ruta_base(texto)
+        except Exception as e:
+            ok, mensaje = False, f"No se pudo probar: {e}"
+        try:
+            E._etiqueta_base_obs.config(
+                text=mensaje, fg="#2fd693" if ok else "#ff5d6c")
+        except Exception:
+            pass
+        try:
+            mod_red.log_conexion("BASE_OBS", f"prueba de ruta: {mensaje}")
+        except Exception:
+            pass
+
+    tk.Button(
+        _fila_base_obs, text="PROBAR RUTA", bg="#151a23", fg=C.COLOR_MENU_TEXTO,
+        activebackground="#232b39", activeforeground="white",
+        relief="flat", bd=0, pady=3, font=(E.FUENTE_UI, 8, "bold"),
+        cursor="hand2", command=_probar_ruta,
+    ).pack(side="left", padx=(6, 0))
     # Guardado en vivo: antes solo se guardaba al conectar, así que si
     # se escribía con la sesión ya conectada el texto quedaba de
     # adorno y el remoto recibía rutas rotas en silencio.

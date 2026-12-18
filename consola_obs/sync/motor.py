@@ -294,6 +294,10 @@ def planificar(config=None, log=None):
     _nombres(plan["borrar_remoto"], "a borrar allá")
     ctx = {"raiz": raiz, "cli": cli, "local": local, "previo": previo,
            "raiz_remota": raiz_remota,
+           # Nombres reales de /files: se usan para verificar que la
+           # raíz reportada por /info corresponde a nuestros assets
+           # antes de adoptarla como Carpeta OBS (ver rutas_obs).
+           "archivos_remotos": sorted(remoto),
            "resumen": {"subidos": 0, "bajados": 0, "borrados_local": 0,
                        "borrados_remoto": 0, "conflictos": [], "errores": []}}
     return plan, ctx
@@ -379,9 +383,15 @@ def ejecutar(plan, ctx, incluir_borrados=True, log=None):
     try:
         from consola_obs.audio import rutas_obs as mod_rutas_obs
         raiz_remota = (ctx or {}).get("raiz_remota") or ""
-        if raiz_remota and mod_rutas_obs.adoptar_base_desde_sync(raiz_remota):
+        nombres_remotos = (ctx or {}).get("archivos_remotos") or []
+        if raiz_remota and mod_rutas_obs.adoptar_base_desde_sync(
+                raiz_remota, archivos_remotos=nombres_remotos):
             _log(f"Sync: Carpeta OBS detectada sola: {raiz_remota.strip()} "
                  "(el OBS buscará los sonidos ahí).")
+        elif raiz_remota:
+            _log("Sync: NO se adoptó la raíz del /info (no coincide con "
+                 "los archivos o con la ruta real del OBS). "
+                 "Ver config/diagnostico_rutas.txt.")
     except Exception:
         pass
     return ok, resumen

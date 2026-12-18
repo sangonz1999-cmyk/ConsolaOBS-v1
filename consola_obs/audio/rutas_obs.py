@@ -21,6 +21,7 @@ from consola_obs import configuracion as mod_configuracion
 from consola_obs import red as mod_red
 
 EXTENSIONES_AUDIO = (".mp3", ".wav", ".ogg", ".flac", ".m4a")
+ARCHIVO_DIAGNOSTICO_RUTAS = os.path.join(R.CARPETA_CONFIG, "diagnostico_rutas.txt")
 
 
 def es_audio(ruta):
@@ -275,7 +276,7 @@ def _normalizar_base(base):
             return ""
 
 
-def adoptar_base_desde_sync(raiz_remota):
+def adoptar_base_desde_sync(raiz_remota, archivos_remotos=None, ruta_real_obs=None):
     """Adopta la carpeta assets del otro lado (la que reporta el sync
     por /info: el abspath de donde sirve, sea .exe, .py o mini) como
     Carpeta OBS, y la guarda. Es lo que hace que con solo sincronizar
@@ -286,7 +287,13 @@ def adoptar_base_desde_sync(raiz_remota):
     compatible con la plataforma del OBS (si se conoce). Si el OBS está
     en esta misma PC no hace nada (la base no se usa). Si ya era la
     misma, tampoco toca nada. Actualiza el campo de Conexión y el hint.
-    Devuelve True si la cambió. Nunca lanza."""
+    Devuelve True si la cambió. Nunca lanza.
+
+    ANTES DE GUARDAR se verifica la raíz (ver `verificar_raiz_sync`):
+    `/info` dice dónde el SERVIDOR SIRVE, no dónde OBS lee. Si OBS ya
+    tiene un local_file real que apunta a otra carpeta, o si la lista
+    de `/files` no coincide con nuestros assets, se avisa, se escribe
+    `config/diagnostico_rutas.txt` y NO se guarda nada."""
     try:
         base = _normalizar_base(raiz_remota)
     except Exception:
@@ -335,6 +342,23 @@ def adoptar_base_desde_sync(raiz_remota):
         actual = ""
     if _igual_base(actual, base):
         return False
+    # Verificación nueva: /info NO es garantía de que ahí lea OBS.
+    ok, motivo = verificar_raiz_sync(base, archivos_remotos, ruta_real_obs)
+    if not ok:
+        try:
+            mod_red.log_conexion(
+                "BASE_OBS",
+                f"sync reportó {base} pero NO se adopta: {motivo}. "
+                f"Ver config/diagnostico_rutas.txt")
+        except Exception:
+            pass
+        try:
+            escribir_diagnostico_rutas(
+                root_info=base, ruta_real_obs=ruta_real_obs,
+                verificado=False, motivo=motivo)
+        except Exception:
+            pass
+        return False
     try:
         mod_configuracion.guardar_config_interfaz({"carpeta_base_obs": base})
     except Exception:
@@ -381,6 +405,184 @@ def resolver_para_obs(ruta_local):
         return os.path.join(base, relativizar(ruta_local)).replace("\\", "/")
     except Exception:
         return ruta_local
+
+
+def _base_de_local_file(archivo):
+    """Saca la carpeta .../assets/ de un local_file (el que OBS tiene
+    cargado de verdad). '' si no tiene pinta de assets. Nunca lanza."""
+    try:
+        normal = str(archivo or "").replace("\\", "/")
+        cortado = normal.lower().rfind("/assets/")
+        if cortado < 0:
+            return ""
+        return normal[:cortado + len("/assets/")]
+    except Exception:
+        return ""
+
+
+def base_real_desde_obs():
+    """La base que OBS ESTÁ USANDO, leída del local_file de sus fuentes
+    internas ('' si no hay ninguna). Es la fuente de verdad: `/info`
+    dice dónde el servidor de sync SIRVE, que puede no ser donde OBS
+    lee los medios. Nunca lanza."""
+    try:
+        for nombre in (C.NOMBRE_FUENTE_EFECTOS, C.NOMBRE_FUENTE_MUSICA):
+            base = _base_de_local_file(_leer_archivo_actual(nombre))
+            if base:
+                return base
+    except Exception:
+        pass
+    return ""
+
+
+def _primer_audio_local():
+    """Un audio conocido de nuestros assets (para el diagnóstico).
+    Nunca lanza."""
+    try:
+        for carpeta in (R.CARPETA_SONIDOS_PAD, R.CARPETA_MUSICA, R.CARPETA_ASSETS):
+            if not os.path.isdir(carpeta):
+                continue
+            for nombre in sorted(os.listdir(carpeta)):
+                ruta = os.path.join(carpeta, nombre)
+                if os.path.isfile(ruta) and es_audio(ruta):
+                    return ruta
+    except Exception:
+        pass
+    return ""
+
+
+def _existe_en_assets_local(nombres):
+    """True si AL MENOS UN nombre de `/files` existe bajo nuestros
+    assets. Después de un sync ambos lados son espejo: si no coincide
+    ni uno, la raíz reportada no es la de nuestros sonidos. Nunca lanza."""
+    try:
+        raiz = os.path.abspath(R.CARPETA_ASSETS)
+        for nombre in list(nombres or [])[:400]:
+            rel = str(nombre or "").replace("\\", "/").strip("/")
+            if not rel or rel.startswith("..") or "\\" in rel:
+                continue
+            if os.path.isfile(os.path.join(raiz, *rel.split("/"))):
+                return True
+    except Exception:
+        pass
+    return False
+
+
+def verificar_raiz_sync(raiz_remota, archivos_remotos=None, ruta_real_obs=None):
+    """(ok, motivo) para la raíz que vino en `/info`.
+
+    Reglas (documentadas aquí para no repetir el error):
+      1. Si OBS ya tiene un local_file real, la base debe coincidir con
+         la raíz reportada; si no, el servidor sirve OTRA carpeta y
+         adoptarla dejaría el stream mudo.
+      2. Si hay lista de `/files`, al menos un archivo conocido debe
+         existir bajo nuestros assets (el espejo local).
+    `ruta_real_obs=None` se resuelve solo leyendo OBS. Nunca lanza."""
+    try:
+        if not raiz_remota:
+            return False, "la raíz reportada está vacía"
+        base = _normalizar_base(raiz_remota)
+        if not _es_ruta_absoluta_obs(base):
+            return False, "la raíz reportada no es absoluta"
+    except Exception:
+        return False, "no se pudo leer la raíz reportada"
+    if ruta_real_obs is None:
+        try:
+            ruta_real_obs = base_real_desde_obs()
+        except Exception:
+            ruta_real_obs = ""
+    if ruta_real_obs:
+        real = _normalizar_base(ruta_real_obs)
+        if not _igual_base(base, real):
+            return (False, f"el OBS está leyendo de {real}, no de {base} "
+                           "(el servidor de sync sirve otra carpeta)")
+    if archivos_remotos:
+        if not _existe_en_assets_local(archivos_remotos):
+            return (False, "ningún archivo de /files existe en nuestros assets "
+                           "(la otra PC no está sirviendo esta carpeta)")
+    return True, ""
+
+
+def escribir_diagnostico_rutas(nombre_fuente=None, ruta_local=None, root_info="",
+                               ruta_real_obs="", verificado=None, motivo=""):
+    """Deja en config/diagnostico_rutas.txt las TRES rutas del MISMO
+    sonido para compararlas a simple vista:
+      (a) la que le mandamos a OBS,
+      (b) la que reportó /info,
+      (c) la real en la PC del OBS (local_file del propio OBS, o la
+          esperada armando root + relativa).
+    Se sobreescribe en cada verificación. Nunca lanza."""
+    try:
+        import datetime
+        nombre_fuente = nombre_fuente or C.NOMBRE_FUENTE_EFECTOS
+        if not ruta_local:
+            ruta_local = _primer_audio_local()
+        rel = relativizar(ruta_local) if ruta_local else "(sin archivo local de ejemplo)"
+        enviada = resolver_para_obs(ruta_local) if ruta_local else "(sin archivo local)"
+        root = str(root_info or "").strip() or "(sin respuesta /info)"
+        if not ruta_real_obs:
+            actual = _leer_archivo_actual(nombre_fuente)
+            if actual:
+                ruta_real_obs = actual
+            elif root_info and ruta_local:
+                ruta_real_obs = (str(root_info).replace("\\", "/").rstrip("/")
+                                 + "/" + str(rel).replace("\\", "/"))
+            else:
+                ruta_real_obs = "(OBS no reporta local_file)"
+        estado = "sin verificar"
+        if verificado is True:
+            estado = "OK (coinciden)"
+        elif verificado is False:
+            estado = "NO coincide: no se guardó la Carpeta OBS"
+        lineas = [
+            "Diagnóstico de rutas OBS (mismo sonido en las 3 líneas)",
+            f"Fecha: {datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
+            f"Fuente OBS: {nombre_fuente}",
+            f"Relativa en assets: {rel}",
+            "",
+            f"(a) Ruta ENVIADA a OBS : {enviada}",
+            f"(b) root de /info       : {root}",
+            f"(c) Ruta REAL en PC OBS : {ruta_real_obs}",
+            "",
+            f"Resultado: {estado}",
+        ]
+        if motivo:
+            lineas.append(f"Motivo: {motivo}")
+        with open(ARCHIVO_DIAGNOSTICO_RUTAS, "w", encoding="utf-8") as f:
+            f.write("\n".join(lineas) + "\n")
+    except Exception:
+        pass
+
+
+def probar_ruta_base(base=None, archivos_remotos=None):
+    """(ok, mensaje) del botón 'Probar ruta'. No escribe la config:
+    sólo comprueba que la ruta sea absoluta, válida para la plataforma
+    del OBS y que coincida con lo que OBS está usando (si lo dice).
+    Deja el diagnóstico en disco para comparar las 3 rutas. Nunca lanza."""
+    try:
+        texto = base if base is not None else base_obs()
+        candidata = _normalizar_base(texto)
+        if not candidata:
+            return False, "Poné una Carpeta OBS antes de probarla."
+        if not _es_ruta_absoluta_obs(candidata):
+            return False, f"{candidata}: no es una ruta absoluta (ej D:/... o /home/...)."
+        motivo = _base_valida_para_obs(candidata, _plataforma_obs())
+        if motivo:
+            return False, f"{candidata}: {motivo}."
+        real = base_real_desde_obs()
+        ok, motivo = verificar_raiz_sync(candidata, archivos_remotos, real)
+        try:
+            escribir_diagnostico_rutas(
+                root_info=candidata, ruta_real_obs=real,
+                verificado=ok, motivo=motivo)
+        except Exception:
+            pass
+        if not ok:
+            return False, f"No coincide ({motivo}). Ver config/diagnostico_rutas.txt."
+        return (True, f"Ruta coherente: {candidata}. "
+                      "Compará las 3 rutas en config/diagnostico_rutas.txt.")
+    except Exception as e:
+        return False, f"No se pudo probar: {e}"
 
 
 def ruta_para_enviar(nombre_fuente, ruta_local):
