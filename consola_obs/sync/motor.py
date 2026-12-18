@@ -303,6 +303,87 @@ def planificar(config=None, log=None):
     return plan, ctx
 
 
+def adoptar_base_de_ctx(ctx, log=None):
+    """Adopta como Carpeta OBS la raíz que la otra PC reportó en /info
+    (guardada en ctx por planificar). La otra PC ya dijo dónde sirve sus
+    assets: se guarda para que el enrutamiento salga solo, sin escribir
+    rutas a mano (vale para .exe, .py, mini y cualquier sistema).
+
+    Se llama desde ejecutar() (al sincronizar) Y desde el VINCULAR: así la
+    ruta aparece apenas se vincula, sin esperar a un sync completo.
+    Se adopta aunque algún archivo haya fallado: la raíz remota no depende
+    de eso. Devuelve True si cambió la Carpeta OBS. Nunca lanza."""
+    _log = _hacer_log(log)
+    try:
+        from consola_obs.audio import rutas_obs as mod_rutas_obs
+        raiz_remota = (ctx or {}).get("raiz_remota") or ""
+        nombres_remotos = (ctx or {}).get("archivos_remotos") or []
+        if not raiz_remota:
+            _log("Sync: la otra PC no informó su carpeta assets (/info sin "
+                 "'root'): la Carpeta OBS no se puede detectar sola. "
+                 "¿El sync_server_mini.py de allá es una versión vieja?")
+            return False
+        if mod_rutas_obs.adoptar_base_desde_sync(
+                raiz_remota, archivos_remotos=nombres_remotos):
+            _log(f"Sync: Carpeta OBS detectada sola: {raiz_remota.strip()} "
+                 "(el OBS buscará los sonidos ahí).")
+            return True
+        if not mod_rutas_obs.base_obs():
+            _log("Sync: NO se adoptó la raíz del /info (no coincide con "
+                 "los archivos o con la ruta real del OBS, o el OBS está en "
+                 "esta misma PC). Ver config/diagnostico_rutas.txt.")
+    except Exception:
+        pass
+    return False
+
+
+_ultimo_intento_base = {"t": 0.0, "corriendo": False}
+INTERVALO_INTENTO_BASE_SEG = 30.0
+
+
+def adoptar_base_en_segundo_plano(log=None, config=None):
+    """Red de seguridad: si falta la Carpeta OBS, le pregunta en silencio
+    la raíz (/info) a la otra PC ya vinculada y la adopta. Corre en un hilo
+    (timeout corto, nunca frena un pad) y como mucho una vez cada 30 s.
+    Devuelve True si lanzó el intento. Nunca lanza."""
+    try:
+        import threading
+        import time
+        ahora = time.time()
+        if _ultimo_intento_base["corriendo"]:
+            return False
+        if ahora - _ultimo_intento_base["t"] < INTERVALO_INTENTO_BASE_SEG:
+            return False
+        _ultimo_intento_base["t"] = ahora
+        _ultimo_intento_base["corriendo"] = True
+    except Exception:
+        return False
+
+    def _hilo():
+        try:
+            cfg = dict(config or cfg_sync.cargar())
+            ip = (cfg.get("ip_remota") or "").strip()
+            if not ip:
+                return
+            puerto = int(cfg.get("puerto") or cfg_sync.PUERTO_POR_DEFECTO)
+            cli = Cliente(ip, puerto, cfg_sync.obtener_api_key(cfg), timeout=3)
+            info = cli.info() or {}
+            raiz = str(info.get("root") or "").strip()
+            if raiz:
+                adoptar_base_de_ctx({"raiz_remota": raiz, "archivos_remotos": []},
+                                    log=log)
+        except Exception:
+            pass
+        finally:
+            _ultimo_intento_base["corriendo"] = False
+    try:
+        threading.Thread(target=_hilo, daemon=True).start()
+        return True
+    except Exception:
+        _ultimo_intento_base["corriendo"] = False
+        return False
+
+
 def ejecutar(plan, ctx, incluir_borrados=True, log=None):
     """Aplica el plan de planificar(). Con incluir_borrados=False sólo
     copia lo nuevo (no borra nada de ningún lado). Devuelve (ok, resumen).
@@ -375,25 +456,8 @@ def ejecutar(plan, ctx, incluir_borrados=True, log=None):
     _log(f"Sync: listo. Subidos {resumen['subidos']}, bajados {resumen['bajados']}, "
          f"borrados acá {resumen['borrados_local']}, borrados allá {resumen['borrados_remoto']}"
          + (f", ERRORES: {len(resumen['errores'])}" if resumen["errores"] else "."))
-    # Ruta automática: la otra PC ya dijo dónde sirve sus assets (/info
-    # -> root): se adopta como Carpeta OBS para que el enrutamiento
-    # salga solo, sin escribir rutas a mano (vale para .exe, .py, mini
-    # y cualquier sistema). Se adopta aunque algún archivo haya fallado:
-    # la raíz remota no depende de eso.
-    try:
-        from consola_obs.audio import rutas_obs as mod_rutas_obs
-        raiz_remota = (ctx or {}).get("raiz_remota") or ""
-        nombres_remotos = (ctx or {}).get("archivos_remotos") or []
-        if raiz_remota and mod_rutas_obs.adoptar_base_desde_sync(
-                raiz_remota, archivos_remotos=nombres_remotos):
-            _log(f"Sync: Carpeta OBS detectada sola: {raiz_remota.strip()} "
-                 "(el OBS buscará los sonidos ahí).")
-        elif raiz_remota:
-            _log("Sync: NO se adoptó la raíz del /info (no coincide con "
-                 "los archivos o con la ruta real del OBS). "
-                 "Ver config/diagnostico_rutas.txt.")
-    except Exception:
-        pass
+    # Ruta automática: ver adoptar_base_de_ctx (se usa también al VINCULAR).
+    adoptar_base_de_ctx(ctx, log=log)
     return ok, resumen
 
 

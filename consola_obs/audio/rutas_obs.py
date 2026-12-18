@@ -284,6 +284,14 @@ def intentar_aprender_base():
         for nombre in (C.NOMBRE_FUENTE_EFECTOS, C.NOMBRE_FUENTE_MUSICA):
             if _aprender_base_de(_leer_archivo_actual(nombre)):
                 return True
+        # Ninguna fuente de OBS trae un assets/ aprendible: se le pregunta
+        # a la otra PC vinculada (/info) en segundo plano. No bloquea: si
+        # responde, la base queda lista para el próximo disparo.
+        try:
+            from consola_obs.sync import motor as mod_motor_sync
+            mod_motor_sync.adoptar_base_en_segundo_plano()
+        except Exception:
+            pass
         return False
     except Exception:
         return False

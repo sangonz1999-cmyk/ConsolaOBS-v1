@@ -507,6 +507,23 @@ def resumen_plan(plan):
         len((plan or {}).get("subir") or []), len((plan or {}).get("bajar") or []))
 
 
+def _refrescar_campo_base_obs():
+    """Muestra en Ajustes → Conexión la Carpeta OBS guardada. Hilo de UI."""
+    try:
+        from consola_obs.audio import rutas_obs as mod_rutas_obs
+        campo = getattr(E, "entrada_base_obs", None)
+        if campo is not None:
+            base = mod_rutas_obs.base_obs()
+            campo.delete(0, "end")
+            if base:
+                campo.insert(0, base)
+        refrescar = getattr(E, "refrescar_hint_base_obs", None)
+        if refrescar:
+            refrescar()
+    except Exception:
+        pass
+
+
 def _comprobar_tras_vinculo():
     """Tras un VINCULAR exitoso: planificar() en hilo (SOLO LECTURA: no copia ni
     borra nada) y mostrar cuántos archivos quedan por subir / bajar."""
@@ -524,12 +541,30 @@ def _comprobar_tras_vinculo():
 
     def _correr():
         try:
-            plan, _ctx = motor_sync.planificar(log=_log)
+            plan, ctx = motor_sync.planificar(log=_log)
         except Exception as e:
             _log(f"Sync: no se pudo comprobar archivos tras vincular: {e}")
             _poner("Vinculada ✓ · no se pudo comprobar archivos (ver registro)", "#ffb84d")
             return
-        _poner("Vinculada ✓ · " + resumen_plan(plan), "#2fd693")
+        # La otra PC ya reportó dónde están sus assets (/info): se adopta
+        # como Carpeta OBS ahora, sin esperar a un sync completo.
+        base = ""
+        try:
+            motor_sync.adoptar_base_de_ctx(ctx, log=_log)
+            from consola_obs.audio import rutas_obs as mod_rutas_obs
+            base = mod_rutas_obs.base_obs()
+        except Exception:
+            pass
+        try:
+            E.ventana.after(0, _refrescar_campo_base_obs)
+        except Exception:
+            pass
+        if base:
+            _poner("Vinculada ✓ · " + resumen_plan(plan) + " · Carpeta OBS: " + base,
+                   "#2fd693")
+        else:
+            _poner("Vinculada ✓ · " + resumen_plan(plan) +
+                   " · ⚠ Carpeta OBS sin detectar (ver registro)", "#ffb84d")
 
     try:
         E.etiqueta_sync_estado.config(text="Vinculada ✓ · comprobando archivos…", fg="#2fd693")
