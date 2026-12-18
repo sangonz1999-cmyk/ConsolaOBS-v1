@@ -1,3 +1,5 @@
+import functools
+import time
 from tkinter import messagebox
 import obsws_python as obs
 
@@ -16,7 +18,14 @@ from consola_obs import constantes as C
 from consola_obs import configuracion as mod_configuracion
 from consola_obs import red as mod_red
 from consola_obs.obs import eventos as mod_obs_eventos
-from consola_obs.ui import tarjeta_fuente as mod_ui_tarjeta
+
+
+def _ui_tarjeta():
+    """Importación DIFERIDA de la interfaz: la capa OBS (y la de audio)
+    no deben cargar Tkinter al importarse, o se arma el ciclo
+    obs/cliente -> ui/tarjeta_fuente -> obs/cliente y la app no arranca."""
+    from consola_obs.ui import tarjeta_fuente as mod
+    return mod
 
 
 class _ClienteOBSSincronizado:
@@ -25,19 +34,156 @@ class _ClienteOBSSincronizado:
     antes de tocar el socket, así nunca hay dos pedidos en simultáneo
     sin importar desde qué hilo se llamen."""
 
-    def __init__(self, cliente_real):
+    def __init__(self, cliente_real, host=None, puerto=None, password=""):
         self._cliente_real = cliente_real
+        # Se guarda también la conexión: tras un timeout el socket de
+        # pedidos queda desfasado (una respuesta vieja se lee como la
+        # nueva) y la ÚNICA cura segura es abrir uno nuevo. Sin estos
+        # datos no se podía reabrir y el mute/auricular respondía de
+        # cualquiera hasta reconectar a mano.
+        self._datos_conexion = (host, puerto, password)
+
+    def _reabrir_socket_pedidos(self):
+        """Abre un socket de pedidos nuevo y descarta el desfasado.
+        Devuelve True si lo logró. Nunca lanza."""
+        host, puerto, password = self._datos_conexion
+        if host is None or puerto is None:
+            return False
+        try:
+            viejo = self._cliente_real
+            nuevo = obs.ReqClient(host=host, port=puerto,
+                                  password=password, timeout=5)
+            self._cliente_real = nuevo
+            try:
+                viejo.disconnect()
+            except Exception:
+                pass
+            mod_red.log_conexion(
+                "PEDIDOS", "socket de pedidos reabierto tras un corte/timeout")
+            return True
+        except Exception as e:
+            mod_red.log_conexion(
+                "PEDIDOS", f"no se pudo reabrir el socket de pedidos: {e!r}")
+            return False
+
+    def lote(self, pedidos, tamano=60):
+        """Manda varios pedidos en UN viaje (RequestBatch de obs-websocket
+        5, que obsws-python no trae). `pedidos` es [(tipo, datos)];
+        devuelve [(ok, datos o código)] en el MISMO orden. Un pedido
+        rechazado no frena a los demás. Lo usan la resincronización de
+        audio y el sondeo de ganancia (eventos.py)."""
+        resultados = []
+        for desde in range(0, len(pedidos), tamano):
+            resultados += self._lote_tramo(pedidos[desde:desde + tamano])
+        return resultados
+
+    def _lote_tramo(self, tramo):
+        import json as _json
+        import random as _random
+        id_lote = f"lote-{_random.randint(1, 10**9)}"
+        mensaje = {"op": 8, "d": {
+            "requestId": id_lote,
+            "haltOnFailure": False,
+            "executionType": 0,   # en serie, en el orden dado
+            "requests": [
+                dict({"requestType": tipo, "requestId": str(k)},
+                     **({"requestData": datos} if datos else {}))
+                for k, (tipo, datos) in enumerate(tramo)
+            ],
+        }}
+        with E._lock_pedidos_obs:
+            try:
+                ws = self._cliente_real.base_client.ws
+                ws.send(_json.dumps(mensaje))
+                # El socket de pedidos sólo recibe respuestas: se
+                # descartan las de pedidos anteriores hasta encontrar
+                # el requestId de ESTE lote.
+                for _ in range(20):
+                    respuesta = _json.loads(ws.recv())
+                    datos = respuesta.get("d") or {}
+                    if respuesta.get("op") == 9 and datos.get("requestId") == id_lote:
+                        break
+                else:
+                    raise RuntimeError("OBS no devolvió el lote pedido")
+            except Exception:
+                if E.conectado:
+                    if self._reabrir_socket_pedidos():
+                        E._resync_pendiente = True
+                    else:
+                        E._socket_pedidos_roto = True
+                raise
+        por_id = {r.get("requestId"): r for r in datos.get("results") or []}
+        salida = []
+        for k in range(len(tramo)):
+            r = por_id.get(str(k)) or {}
+            estado = r.get("requestStatus") or {}
+            if estado.get("result"):
+                salida.append((True, r.get("responseData") or {}))
+            else:
+                salida.append((False, estado.get("code")))
+        return salida
 
     def __getattr__(self, nombre_attr):
+        if nombre_attr.startswith("_"):
+            raise AttributeError(nombre_attr)
         atributo = getattr(self._cliente_real, nombre_attr)
         if not callable(atributo):
             return atributo
 
         def _llamada_con_lock(*args, **kwargs):
             with E._lock_pedidos_obs:
-                return atributo(*args, **kwargs)
+                try:
+                    return atributo(*args, **kwargs)
+                except obs.error.OBSSDKRequestError:
+                    # Error bien formado de OBS (p.ej. 600 "no existe"):
+                    # el socket SIGUE sincronizado, no se toca.
+                    raise
+                except Exception:
+                    if nombre_attr == "disconnect" or not E.conectado:
+                        raise
+                    if self._reabrir_socket_pedidos():
+                        E._resync_pendiente = True
+                    else:
+                        E._socket_pedidos_roto = True
+                    raise
 
         return _llamada_con_lock
+
+
+def _seguro(funcion):
+    """Envuelve un callback de evento de OBS. La librería obsws-python
+    NO captura las excepciones de los callbacks: la primera que se
+    escapa mata el hilo de eventos EN SILENCIO y la consola queda sorda
+    (mute/auricular dejan de actualizarse hasta reconectar). Acá se
+    capturan y se anota cuándo llegó el último evento. `functools.wraps`
+    conserva __name__, que obsws usa para despachar por nombre."""
+    @functools.wraps(funcion)
+    def _envuelto(datos):
+        E._ultimo_evento_obs = time.monotonic()
+        try:
+            return funcion(datos)
+        except Exception as e:
+            try:
+                mod_red.log_conexion(
+                    "EVENTO", f"error en {funcion.__name__}: "
+                              f"{type(e).__name__}: {e}")
+            except Exception:
+                pass
+    return _envuelto
+
+
+def _host_es_esta_pc(host, ips_resueltas=()):
+    """True si el Host de conexión apunta a esta misma PC."""
+    try:
+        if str(host).strip().lower() in ("localhost", "127.0.0.1", "::1"):
+            return True
+        propias = set(mod_red.obtener_todas_ips_locales() or [])
+        resueltas = set(ips_resueltas or [])
+        if any(ip.startswith("127.") or ip == "::1" for ip in resueltas):
+            return True
+        return bool(propias & (resueltas | {str(host).strip()}))
+    except Exception:
+        return False
 
 
 def _version_obs_soportada(version_obs):
@@ -397,15 +543,15 @@ def _aplicar_membresia_escena(nombres_en_escena, orden_escena=None):
         pass
     for nombre in list(E.fuentes.keys()):
         try:
-            mod_ui_tarjeta._actualizar_estado_gris(nombre)
+            _ui_tarjeta()._actualizar_estado_gris(nombre)
         except Exception:
             pass
     try:
-        mod_ui_tarjeta._refrescar_titulo_escena()
+        _ui_tarjeta()._refrescar_titulo_escena()
     except Exception:
         pass
     try:
-        mod_ui_tarjeta._reubicar_si_hay_criterio()
+        _ui_tarjeta()._reubicar_si_hay_criterio()
     except Exception:
         pass
 
@@ -531,26 +677,24 @@ def conectar_obs():
         )
         mod_red.log_conexion(paso, "OK")
         paso = "REGISTRO_CALLBACKS"
-        nuevo_cliente_eventos.callback.register(mod_obs_eventos.on_input_volume_meters)
-        nuevo_cliente_eventos.callback.register(mod_obs_eventos.on_media_input_playback_started)
-        nuevo_cliente_eventos.callback.register(mod_obs_eventos.on_media_input_playback_ended)
-        nuevo_cliente_eventos.callback.register(mod_obs_eventos.on_scene_created)
-        nuevo_cliente_eventos.callback.register(mod_obs_eventos.on_current_program_scene_changed)
-        nuevo_cliente_eventos.callback.register(mod_obs_eventos.on_current_scene_collection_changed)
-        nuevo_cliente_eventos.callback.register(mod_obs_eventos.on_scene_item_enable_state_changed)
-        nuevo_cliente_eventos.callback.register(mod_obs_eventos.on_scene_item_created)
-        nuevo_cliente_eventos.callback.register(mod_obs_eventos.on_scene_item_removed)
-        nuevo_cliente_eventos.callback.register(mod_obs_eventos.on_input_created)
-        nuevo_cliente_eventos.callback.register(mod_obs_eventos.on_input_removed)
-        nuevo_cliente_eventos.callback.register(mod_obs_eventos.on_input_mute_state_changed)
-        nuevo_cliente_eventos.callback.register(mod_obs_eventos.on_input_volume_changed)
-        nuevo_cliente_eventos.callback.register(mod_obs_eventos.on_input_audio_monitor_type_changed)
-        nuevo_cliente_eventos.callback.register(mod_obs_eventos.on_input_name_changed)
-        nuevo_cliente_eventos.callback.register(mod_obs_eventos.on_source_filter_created)
-        nuevo_cliente_eventos.callback.register(mod_obs_eventos.on_source_filter_removed)
-        nuevo_cliente_eventos.callback.register(mod_obs_eventos.on_source_filter_enable_state_changed)
-        nuevo_cliente_eventos.callback.register(mod_obs_eventos.on_source_filter_list_reindexed)
-        nuevo_cliente_eventos.callback.register(mod_obs_eventos.on_source_filter_name_changed)
+        # Todos van por _seguro: si un evento trae un campo raro, se
+        # registra y se sigue; antes se moría el hilo de eventos entero.
+        for _nombre_cb in (
+            "on_input_volume_meters", "on_media_input_playback_started",
+            "on_media_input_playback_ended", "on_scene_created",
+            "on_current_program_scene_changed",
+            "on_current_scene_collection_changed",
+            "on_scene_item_enable_state_changed", "on_scene_item_created",
+            "on_scene_item_removed", "on_input_created", "on_input_removed",
+            "on_input_mute_state_changed", "on_input_volume_changed",
+            "on_input_audio_monitor_type_changed", "on_input_name_changed",
+            "on_source_filter_created", "on_source_filter_removed",
+            "on_source_filter_enable_state_changed",
+            "on_source_filter_list_reindexed", "on_source_filter_name_changed",
+        ):
+            _cb = getattr(mod_obs_eventos, _nombre_cb, None)
+            if callable(_cb):
+                nuevo_cliente_eventos.callback.register(_seguro(_cb))
 
     except Exception as e:
         import traceback as _tb
@@ -578,7 +722,7 @@ def conectar_obs():
         mod_audio_musica_conexion.antes_de_conectar_obs()
     except Exception:
         pass
-    E.cliente_obs = _ClienteOBSSincronizado(nuevo_cliente)
+    E.cliente_obs = _ClienteOBSSincronizado(nuevo_cliente, host, puerto, password)
     E.cliente_eventos = nuevo_cliente_eventos
     E.conectado = True
     E.host_conectado = host
@@ -601,7 +745,7 @@ def conectar_obs():
     mod_configuracion.guardar_config_conexion(host, puerto, password)
     _guardar_base_obs_del_campo()
     actualizar_estado_conexion()
-    mod_ui_tarjeta.actualizar()
+    _ui_tarjeta().actualizar()
 
 
 def _guardar_base_obs_del_campo():

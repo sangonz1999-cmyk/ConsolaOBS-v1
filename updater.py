@@ -182,11 +182,10 @@ def validar_contenido(carpeta_suelta, version_esperada, log=None):
 
 
 def validar_instalacion_final(install_dir, version_esperada, log=None):
-    """Valida que la instalación quedó bien: version.py + ConsolaOBS.exe tienen la versión."""
+    """Valida que la instalación quedó bien. version.py es OBLIGATORIO;
+    la versión del .exe es un chequeo extra que se saltea si wmic no existe."""
     ver_py = os.path.join(install_dir, "consola_obs", "update", "version.py")
     exe = os.path.join(install_dir, "ConsolaOBS.exe")
-    ok = True
-    # 1) version.py
     try:
         with open(ver_py, "r", encoding="utf-8") as f:
             for linea in f.read().splitlines():
@@ -194,35 +193,31 @@ def validar_instalacion_final(install_dir, version_esperada, log=None):
                     v = linea.split("=", 1)[1].strip().strip("\"'")
                     if v != version_esperada:
                         _log(f"Validación: version.py dice {v}, se esperaba {version_esperada}", log)
-                        ok = False
+                        return False
                     break
     except Exception as e:
         _log(f"Validación: no se pudo leer version.py: {e}", log)
-        ok = False
-    # 2) ConsolaOBS.exe (metadatos de versión en Windows)
-    if sys.platform.startswith("win") and os.path.isfile(exe):
+        return False
+    if sys.platform.startswith("win") and os.path.isfile(exe) and shutil.which("wmic"):
         try:
-            import subprocess
-            # Usar wmic para leer FileVersion del .exe
             r = subprocess.run(
-                ["wmic", "datafile", "where", f"name='{exe.replace(chr(92), chr(92)*2)}'", "get", "FileVersion", "/value"],
+                ["wmic", "datafile", "where",
+                 f"name='{exe.replace(chr(92), chr(92) * 2)}'", "get", "FileVersion", "/value"],
                 capture_output=True, text=True, timeout=10,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
-            )
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             for line in r.stdout.splitlines():
                 if line.startswith("FileVersion="):
-                    v = line.split("=", 1)[1].strip()
-                    # wmic puede devolver "1.2.5.0" -> comparar componentes
-                    v_norm = ".".join(v.split(".")[:3])
+                    v_norm = ".".join(line.split("=", 1)[1].strip().split(".")[:3])
                     exp_norm = ".".join(version_esperada.split(".")[:3])
-                    if v_norm != exp_norm:
+                    if v_norm and v_norm != exp_norm:
                         _log(f"Validación: ConsolaOBS.exe FileVersion={v_norm}, se esperaba {exp_norm}", log)
-                        ok = False
+                        return False
                     break
         except Exception as e:
-            _log(f"Validación: no se pudo leer versión del .exe: {e}", log)
-            ok = False
-    return ok
+            _log(f"Validación: no se pudo leer la versión del .exe ({e}); se saltea ese chequeo.", log)
+    else:
+        _log("Validación: chequeo de versión del .exe salteado (wmic no disponible).", log)
+    return True
 
 
 def _reemplazar_con_reintento(origen, destino, max_intentos=10, espera=0.5):

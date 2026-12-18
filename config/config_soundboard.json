@@ -239,7 +239,10 @@
     "nombre": "Boeee",
     "archivo": "assets/Sondidos_pad/Boeee.mp3",
     "imagen": "assets/Imagenes_pad/Boeee.png",
-    "color": "#00e676"
+    "color": "#00e676",
+    "nivel_db": -14.850095367410331,
+    "nivel_archivo": "assets/Sondidos_pad/Boeee.mp3",
+    "nivel_version": 2
   },
   "0": {
     "nombre": "Aww",

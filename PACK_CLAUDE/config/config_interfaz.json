@@ -1,0 +1,65 @@
+{
+  "num_pads_soundboard": 33,
+  "tema_interfaz": "Moderna",
+  "orientacion_paneles": "horizontal",
+  "orden_paneles": [
+    "fuentes",
+    "soundboard"
+  ],
+  "kinds_con_audio": [
+    "browser_source",
+    "window_capture"
+  ],
+  "kinds_sin_audio": [
+    "color_source_v3",
+    "image_source"
+  ],
+  "geometria_ventana": "1920x1007+-7+113",
+  "tamano_icono": "Chico",
+  "fuentes_principales": [],
+  "colores_fuentes": {},
+  "orden_fuentes": [
+    "BASE",
+    "download.mp4",
+    "FONDO TERMINADO.mp4",
+    "FONDO TERMINADO.mp4 (2)",
+    "halloween-decoraciones.html",
+    "overlay-categorias (1).html",
+    "overlay-comodines.html",
+    "overlay-reglas (1).html",
+    "overlay-rondas.html",
+    "TITULO.html",
+    "preguntas-obs-local.html",
+    "Soundboard_Efectos",
+    "Musica",
+    "Captura de ventana",
+    "ruleta-obs-local.html",
+    "Captura de entrada audio",
+    "preguntas-obs-local.html (2)",
+    "ranking.html"
+  ],
+  "posicion_divisor_horizontal": 1075,
+  "alto_tarjeta": "Normal",
+  "musica_en_parlantes": true,
+  "escuchar_en_pc": true,
+  "volumen_pc_db": 0.0,
+  "nivelar_efectos": false,
+  "volumen_musica_pc": 28.0,
+  "orden_fuentes_criterios": [],
+  "mostrar_ocultas": false,
+  "fuentes_ocultas": [
+    "FONDO TERMINADO.mp4",
+    "download.mp4"
+  ],
+  "fuentes_ocultas_previo": {
+    "FONDO TERMINADO.mp4": {
+      "muted": false,
+      "monitor": "OBS_MONITORING_TYPE_NONE"
+    },
+    "download.mp4": {
+      "muted": false,
+      "monitor": "OBS_MONITORING_TYPE_NONE"
+    }
+  },
+  "mostrar_inactivas": true
+}

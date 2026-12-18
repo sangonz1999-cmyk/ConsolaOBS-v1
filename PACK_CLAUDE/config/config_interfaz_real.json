@@ -1,0 +1,91 @@
+{
+  "num_pads_soundboard": 32,
+  "geometria_ventana": "1920x1001+-187+88",
+  "orientacion_paneles": "horizontal",
+  "orden_paneles": [
+    "fuentes",
+    "soundboard"
+  ],
+  "tamano_icono": "Chico",
+  "fuentes_principales": [],
+  "colores_fuentes": {},
+  "orden_fuentes": [
+    "Camara General de brio",
+    "camara derecha",
+    "Cam derecha",
+    "Chat en vivo",
+    "focusrite",
+    "musica",
+    "finalizar",
+    "Marco para el chat (1).mov",
+    "Captura de audio de aplicación (BETA)",
+    "Captura de audio de aplicación (BETA) 2",
+    "redes sociales hd (1280x720).mov",
+    "BRAVE",
+    "titulo",
+    "Ya comenzamos Mente Abierta.mp4",
+    "Nos vemos Mente Abierta.mp4",
+    "Clon de fuente",
+    "Vídeos",
+    "Camara derecha CLON",
+    "Camara izquierda CLON",
+    "Overlay Completo de Mente abierta.mp4",
+    "Dos camaras mente abierta.mp4",
+    "Mete abierta logo.mov",
+    "clon brave",
+    "Camara Izquierda_CLON",
+    "Tres camaras mente abierta.mp4",
+    "VLC",
+    "Overlay Multimedia Vertical - Mente Abierta.mp4",
+    "Soundboard_Efectos",
+    "Musica",
+    "Cam Brio 1920x1080",
+    "Multimedia"
+  ],
+  "posicion_divisor_vertical": 355,
+  "alto_tarjeta": "Compacto",
+  "tema_interfaz": "Moderna",
+  "kinds_con_audio": [
+    "browser_source",
+    "dshow_input",
+    "source-clone",
+    "window_capture"
+  ],
+  "kinds_sin_audio": [
+    "color_source_v3",
+    "gradient_source",
+    "image_source",
+    "text_gdiplus_v3"
+  ],
+  "musica_en_parlantes": true,
+  "volumen_musica_pc": 22.0,
+  "posicion_divisor_horizontal": 1027,
+  "carpeta_base_obs": "C:/Users/ST3/Downloads/OBS/assets",
+  "orden_fuentes_criterios": [],
+  "mostrar_ocultas": true,
+  "fuentes_ocultas": [
+    "Camara General de brio",
+    "Nos vemos Mente Abierta.mp4",
+    "VLC",
+    "camara derecha"
+  ],
+  "fuentes_ocultas_previo": {
+    "VLC": {
+      "muted": false,
+      "monitor": "OBS_MONITORING_TYPE_NONE"
+    },
+    "Camara General de brio": {
+      "muted": false,
+      "monitor": "OBS_MONITORING_TYPE_NONE"
+    },
+    "Nos vemos Mente Abierta.mp4": {
+      "muted": false,
+      "monitor": "OBS_MONITORING_TYPE_NONE"
+    },
+    "camara derecha": {
+      "muted": false,
+      "monitor": "OBS_MONITORING_TYPE_NONE"
+    }
+  },
+  "nivelar_efectos": false
+}

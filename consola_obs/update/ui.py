@@ -127,23 +127,71 @@ def preguntar_actualizar(info):
             notas = notas[:800] + "…"
         tamano = ""
         try:
-            mb = float(info.get("tamano") or 0) / (1024 * 1024)
-            if mb > 0:
-                tamano = f" (descarga ~{mb:.0f} MB)"
+            n = int(info.get("tamano") or 0)
+            if n > 0:
+                tamano = f" (descarga {mod_checker.formatear_tamano(n)})"
         except Exception:
             pass
+        paquete = ("paquete completo (con assets)" if info.get("completo")
+                   else "paquete solo programa (assets y config intactos)")
         texto = (f"Nueva versión disponible: {info['version']}{tamano}\n"
-                 f"Versión actual: {mod_version.VERSION}\n\n"
+                 f"Versión actual: {mod_version.VERSION}\n"
+                 f"Paquete: {paquete}\n\n"
                  f"{notas}\n\n¿Actualizar ahora?")
-        if messagebox.askyesno("Actualización disponible", texto):
-            descargar_e_instalar(info)
+        if not messagebox.askyesno("Actualización disponible", texto):
+            return
+        # Opción secundaria: si la release trae el completo, el usuario
+        # puede pedirlo a propósito (por defecto baja el liviano).
+        if info.get("zip_completo_url") and not info.get("completo"):
+            try:
+                tam_full = mod_checker.formatear_tamano(info.get("tamano_completo") or 0)
+                quiere_completo = messagebox.askyesno(
+                    "Actualización",
+                    "Hay dos paquetes:\n"
+                    "  • Solo programa: no toca tus assets ni tu configuración.\n"
+                    f"  • Completo: incluye todos los assets ({tam_full}).\n\n"
+                    "¿Descargar el paquete COMPLETO en vez del liviano?")
+                if quiere_completo:
+                    descargar_e_instalar(info, usar_completo=True)
+                    return
+            except Exception:
+                pass
+        descargar_e_instalar(info)
     except Exception:
         pass
 
 
-def descargar_e_instalar(info):
+def descargar_e_instalar(info, usar_completo=False):
     """Descarga el ZIP con progreso y lanza el updater. Ventana propia
-    (no congela el resto: la descarga corre en hilo)."""
+    (no congela el resto: la descarga corre en hilo).
+    Por defecto baja el paquete liviano; `usar_completo` pide el de assets."""
+    completo = bool(usar_completo and info.get("zip_completo_url"))
+    url = (info.get("zip_completo_url") if completo else info.get("zip_url")) or ""
+    try:
+        tamano = int(info.get("tamano_completo") if completo
+                     else (info.get("tamano") or 0))
+    except Exception:
+        tamano = 0
+    nombre_asset = "ConsolaOBS-Consola.zip" if completo else "ConsolaOBS-Programa.zip"
+    if not url:
+        url = info.get("zip_url") or ""
+        try:
+            tamano = int(info.get("tamano") or 0)
+        except Exception:
+            tamano = 0
+        nombre_asset = ("ConsolaOBS-Consola.zip" if info.get("completo")
+                        else "ConsolaOBS-Programa.zip")
+
+    # Chequeo de espacio ANTES de descargar (el ZIP completo pesa GB).
+    try:
+        ok_esp, msg_esp = mod_checker.espacio_libre_ok(tamano)
+        if not ok_esp:
+            _set_estado(msg_esp, "#ff5d6c")
+            messagebox.showerror("Actualización", msg_esp)
+            return
+    except Exception:
+        pass
+
     win = tk.Toplevel(E.ventana, bg=C.COLOR_MENU_FONDO)
     win.title(f"Descargando v{info['version']}…")
     win.geometry("380x130")
@@ -151,7 +199,8 @@ def descargar_e_instalar(info):
         win.attributes("-topmost", True)
     except Exception:
         pass
-    tk.Label(win, text=f"Bajando ConsolaOBS-Consola.zip (v{info['version']})…",
+    tk.Label(win, text=f"Bajando {nombre_asset} (v{info['version']}, "
+                       f"{mod_checker.formatear_tamano(tamano)})…",
              bg=C.COLOR_MENU_FONDO, fg="white",
              font=(E.FUENTE_UI, 9)).pack(pady=(14, 6))
     barra = ttk.Progressbar(win, mode="determinate", maximum=100)
@@ -160,9 +209,10 @@ def descargar_e_instalar(info):
                         fg="#8fa0bd", font=(E.FUENTE_UI, 8))
     etiqueta.pack(pady=6)
 
+    sufijo = "-completo" if completo else ""
     try:
         destino = os.path.join(mod_checker.carpeta_descarga(),
-                               f"ConsolaOBS-{info['version']}.zip")
+                               f"ConsolaOBS-{info['version']}{sufijo}.zip")
     except Exception:
         try:
             win.destroy()
@@ -176,9 +226,10 @@ def descargar_e_instalar(info):
                 if total > 0:
                     barra["value"] = bajados * 100.0 / total
                     etiqueta.config(
-                        text=f"{bajados // (1024*1024)} / {total // (1024*1024)} MB")
+                        text=f"{mod_checker.formatear_tamano(bajados)} / "
+                             f"{mod_checker.formatear_tamano(total)}")
                 else:
-                    etiqueta.config(text=f"{bajados // (1024*1024)} MB…")
+                    etiqueta.config(text=f"{mod_checker.formatear_tamano(bajados)}…")
             except Exception:
                 pass
         try:
@@ -187,7 +238,8 @@ def descargar_e_instalar(info):
             pass
 
     def _correr():
-        ruta, error = mod_checker.descargar(info["zip_url"], destino, _progreso)
+        ruta, error = mod_checker.descargar(
+            url, destino, _progreso, tamano_esperado=tamano)
 
         def _terminar():
             try:

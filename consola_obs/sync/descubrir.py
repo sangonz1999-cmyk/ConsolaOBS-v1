@@ -15,6 +15,7 @@ Sólo red local:pensado para WiFi/red de confianza (igual que la clave
 impresa en consola). Todo con timeouts; nunca lanza.
 """
 import json
+import select
 import socket
 import threading
 import time
@@ -78,64 +79,90 @@ def _socket_envio():
     return s
 
 
+def _pares_broadcast():
+    """[(ip_local, broadcast_/24)] de cada adaptador LAN."""
+    pares = []
+    try:
+        for ip in mod_red.obtener_todas_ips_locales():
+            try:
+                if ip.startswith("127.") or ip.startswith("169.254."):
+                    continue
+                a, b, c, _d = ip.split(".")
+                pares.append((ip, f"{a}.{b}.{c}.255"))
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return pares
+
+
 def buscar_pcs(puerto_sync, timeout=3.0, puerto_disc=PUERTO_DISCOVERY):
-    """Broadcast DISCOVER y junta los HELLO por `timeout` segundos.
-    Devuelve [{"ip":..., "host":..., "port":..., "mini":...}] sin
-    duplicados (por ip). Nunca lanza."""
+    """Broadcast DISCOVER por cada adaptador y junta los HELLO por
+    `timeout` segundos. Devuelve [{"ip","host","port","mini"}] sin
+    duplicados. Excluye las IPs propias. Nunca lanza."""
     halladas = {}
-    # La PC propia se excluye: sincronizar con uno mismo da 0/0 siempre
-    # y confunde (ya pasó: misma carpeta, nada que mover).
     try:
         propias = set(mod_red.obtener_todas_ips_locales())
     except Exception:
         propias = set()
-    # Un solo socket para enviar Y recibir: las respuestas vuelven al
-    # puerto origen del broadcast, que es este.
-    s = _socket_envio()
-    try:
-        s.bind(("0.0.0.0", 0))
-    except Exception:
-        pass
-    try:
-        s.settimeout(0.5)
-    except Exception:
-        pass
-    try:
+    mensaje = json.dumps(_mensaje("DISCOVER")).encode("utf-8")
+    socks = []
+    for ip_local, dir_bc in _pares_broadcast():
+        s = _socket_envio()
         try:
-            s.sendto(json.dumps(_mensaje("DISCOVER")).encode("utf-8"),
-                     ("<broadcast>", puerto_disc))
+            s.bind((ip_local, 0))
+            s.sendto(mensaje, ("255.255.255.255", puerto_disc))
+            s.sendto(mensaje, (dir_bc, puerto_disc))
+            socks.append(s)
         except Exception:
-            pass
-        fin = time.monotonic() + max(0.5, timeout)
-        while time.monotonic() < fin:
             try:
-                cuerpo, origen = s.recvfrom(2048)
+                s.close()
             except Exception:
-                continue
+                pass
+    if not socks:  # no se detectaron adaptadores: como antes
+        s = _socket_envio()
+        try:
+            s.bind(("0.0.0.0", 0))
+            s.sendto(mensaje, ("<broadcast>", puerto_disc))
+            socks.append(s)
+        except Exception:
             try:
-                datos = json.loads(cuerpo.decode("utf-8", "replace"))
+                s.close()
             except Exception:
-                continue
-            if not _es_nuestro(datos) or datos.get("t") != "HELLO":
-                continue
+                pass
+    fin = time.monotonic() + max(0.5, timeout)
+    try:
+        while socks and time.monotonic() < fin:
             try:
-                ip = origen[0]
-                if ip in propias:
+                listos, _w, _x = select.select(socks, [], [], 0.3)
+            except Exception:
+                break
+            for s in listos:
+                try:
+                    cuerpo, origen = s.recvfrom(2048)
+                    datos = json.loads(cuerpo.decode("utf-8", "replace"))
+                except Exception:
                     continue
-                if ip not in halladas:
+                if not _es_nuestro(datos) or datos.get("t") != "HELLO":
+                    continue
+                try:
+                    ip = origen[0]
+                    if ip in propias or ip in halladas:
+                        continue
                     halladas[ip] = {
                         "ip": ip,
                         "host": str(datos.get("host") or ip),
                         "port": int(datos.get("port") or puerto_sync),
                         "mini": bool(datos.get("mini", False)),
                     }
-            except Exception:
-                continue
+                except Exception:
+                    continue
     finally:
-        try:
-            s.close()
-        except Exception:
-            pass
+        for s in socks:
+            try:
+                s.close()
+            except Exception:
+                pass
     return list(halladas.values())
 
 

@@ -90,7 +90,8 @@ class Cliente:
             return None
 
     def lista_remota(self):
-        _e, _h, cuerpo = self._pedir("GET", "/files")
+        # /files calcula sha256 de toda la carpeta (la música pesa GB).
+        _e, _h, cuerpo = self._pedir("GET", "/files", timeout=300)
         datos = json.loads(cuerpo.decode("utf-8"))
         return {d["name"]: {"size": d["size"], "mtime": d["mtime"], "sha256": d["sha256"]}
                 for d in datos}

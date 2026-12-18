@@ -1,8 +1,9 @@
 @echo off
 REM ============================================================
-REM  Arma los dos ZIP de la Release (vX.Y.Z):
+REM  Arma los tres ZIP de la Release (vX.Y.Z):
 REM    ConsolaOBS-Consola.zip  -> carpeta ConsolaOBS/ (programa + todo)
-REM    ConsolaOBS-OBS.zip      -> carpeta OBS/ (solo sonidos + musica)
+REM    ConsolaOBS-Programa.zip -> carpeta ConsolaOBS/ (solo programa, sin assets)
+REM    ConsolaOBS-OBS.zip      -> carpeta OBS/ (Lua + mini servidor + sonidos)
 REM
 REM  Se usan tal cual estan para subirlos a GitHub Releases.
 REM  Antes: compilar.bat (para que los .exe sean los nuevos) y que
@@ -34,6 +35,6 @@ if errorlevel 1 (
 )
 
 echo.
-echo Listo. Subi estos dos archivos a la Release en GitHub:
-dir /b ConsolaOBS-Consola.zip ConsolaOBS-OBS.zip
+echo Listo. Subi estos tres archivos a la Release en GitHub:
+dir /b ConsolaOBS-Consola.zip ConsolaOBS-Programa.zip ConsolaOBS-OBS.zip
 pause

@@ -1,0 +1,89 @@
+<!doctype html><html lang="es"><head><meta charset="utf-8"><title>ConsolaOBS Sync</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{
+  --bg:#272A33;
+  --pri:#2B5FE8;
+  --prih:#4272F5;
+  --idle:#3C404D;
+  --idleh:#4A4F5E;
+  --ok:#5CB85C;
+  --err:#E0534F;
+  --tx:#D0D0D0;
+  --tx2:#8A8A8A;
+  --bd:#3A3F4B
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--tx);font:13px "Segoe UI",system-ui,sans-serif;height:100%}
+.wrap{display:flex;flex-direction:column;justify-content:center;height:100%;padding:12px 16px;gap:10px;min-width:260px}
+.status{display:flex;align-items:center;gap:8px}
+.dot{width:10px;height:10px;border-radius:50%;background:var(--err);flex-shrink:0;transition:background .2s}
+.dot.on{background:var(--ok)}
+#key{margin-left:auto;font:11px Consolas,monospace;color:var(--tx2);cursor:pointer}
+#key:hover{color:var(--tx)}
+#route{font:11px Consolas,monospace;color:var(--tx2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;direction:rtl;text-align:left}
+#route:empty{display:none}
+button{border:0;border-radius:4px;font:600 13px "Segoe UI",system-ui,sans-serif;cursor:pointer;transition:background .15s,color .15s}
+button:disabled{opacity:.4;cursor:not-allowed}
+.main{width:100%;height:40px;font-size:14px;background:var(--idle);color:var(--tx2)}
+.main:hover:not(:disabled){background:var(--idleh);color:var(--tx)}
+.main.pri{background:var(--pri);color:#fff}
+.main.pri:hover:not(:disabled){background:var(--prih)}
+.row{display:flex;gap:8px}
+.sec{flex:1;height:32px;background:var(--idle);color:var(--tx)}
+.sec:hover:not(:disabled){background:var(--idleh)}
+.sec.ok{color:var(--ok)}
+#stop:hover:not(:disabled){color:var(--err)}
+</style></head><body>
+<div class="wrap">
+  <div class="status"><i class="dot" id="dot"></i><span id="st">Cargando</span><span id="key" title="Copiar clave"></span></div>
+  <div id="route"></div>
+  <button class="main" id="sync" onclick="doSync()">Sincronizar</button>
+  <div class="row">
+    <button class="sec" id="pair" onclick="post('pair')">Vincular</button>
+    <button class="sec" id="stop" onclick="post('stop')">Detener</button>
+  </div>
+</div>
+<script>
+const $=id=>document.getElementById(id);
+const post=(p,b)=>fetch("/api/ui/"+p,{method:"POST",body:JSON.stringify(b||{})}).then(r=>r.json());
+let fullKey="",syncedLocal=false;
+async function doSync(){
+  try{const r=await post("sync");if(!(r&&r.ok===false))syncedLocal=true}catch(e){}
+  tick();
+}
+$("key").onclick=()=>{
+  if(!fullKey)return;
+  const k=$("key"),t=k.textContent;
+  try{navigator.clipboard.writeText(fullKey).then(()=>{k.textContent="copiada";setTimeout(()=>k.textContent=t,1000)})}catch(e){}
+};
+async function tick(){
+  try{
+    const s=await (await fetch("/api/state")).json();
+    if(!s.running)syncedLocal=false;
+    const synced=s.running&&(("synced" in s)?!!s.synced:syncedLocal);
+    $("dot").className="dot"+(s.running?" on":"");
+    $("st").textContent=s.running?"Conectado":"Desconectado";
+    $("st").title=s.running?s.ip+":"+s.port:"";
+    $("sync").disabled=!s.running;
+    $("sync").className="main"+(synced?" pri":"");
+    $("sync").textContent=synced?"Sincronizado ✓":"Sincronizar";
+    $("pair").disabled=!s.running;
+    $("stop").disabled=!s.running;
+    const ps=s.pair_state;
+    $("pair").className="sec"+(ps==="paired"?" ok":"");
+    $("pair").textContent=ps==="open"?"Vinculando "+s.pair_remaining+"s":ps==="paired"?"Vinculado ✓":"Vincular";
+    fullKey=s.key||"";
+    $("key").textContent=fullKey?fullKey.slice(0,6)+"…":"";
+    const route=s.path||s.route||s.dir||s.folder||"";
+    $("route").textContent=route;
+    $("route").title=route;
+  }catch(e){
+    $("dot").className="dot";$("st").textContent="Sin conexión";
+    $("sync").disabled=true;$("pair").disabled=true;$("stop").disabled=true;
+    $("sync").className="main";
+  }
+}
+tick();setInterval(tick,1000);
+</script>
+</body></html>
