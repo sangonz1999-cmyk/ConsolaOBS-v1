@@ -75,6 +75,17 @@ def log(msg):
 
 
 # ---------------------------------------------------------------- estado
+# REGLAS DE ESTADOS (para no repetir la confusión anterior):
+# - "waiting": nunca hubo peer (estado inicial). No hay "Vinculado" ni "Sincronizado".
+# - "pairing": ventana de vinculacion abierta (120 s). Muestra cuenta regresiva.
+# - "paired": clave aceptada y hay peer_ip conocido. Muestra "Vinculado con <IP>
+#   (ultima actividad hace Xs / ultima sincronizacion real hace Ys)".
+# - "expired": la ventana cerró y no hubo vinculación válida.
+#
+# "Sincronizado" REAL = hubo un POST /api/ui/sync que terminó OK (no un ping).
+# "Ultima actividad" = cualquier request autenticado (ping, /info, /files, etc).
+# El panel del OBS es PASIVO: no puede sincronizar solo; la sincronización
+# la inicia la Consola. El botón "Sincronizar" del panel solo recuenta archivos.
 class Estado:
     def __init__(self, raiz, puerto, key):
         self.raiz = raiz
@@ -82,7 +93,8 @@ class Estado:
         self.key = key
         self.fin_ventana = time.monotonic() + VENTANA_SEG
         self.vinculada = False
-        self.ultimo_peer = 0.0
+        self.ultimo_peer = 0.0      # cualquier request autenticado
+        self.ultimo_sync_real = 0.0 # POST /api/ui/sync completado OK
         self.peer_ip = ""
         self.detener = threading.Event()
 
@@ -93,18 +105,23 @@ class Estado:
     def ventana_restante(self):
         return max(0, int(math.ceil(self.fin_ventana - time.monotonic())))
 
-    def sincronizado(self):
-        return (self.ultimo_peer > 0
-                and time.monotonic() - self.ultimo_peer < ACTIVIDAD_SEG)
+    def hay_peer(self):
+        """True si alguna vez hubo un peer autenticado (key válida)."""
+        return self.ultimo_peer > 0
 
     def estado_vinculo(self):
+        """Estado para la UI del panel (waiting/pairing/paired/expired)."""
         if self.ventana_restante() > 0:
-            return "open"
-        if self.vinculada or self.sincronizado():
+            return "pairing"
+        if self.vinculada and self.hay_peer():
             return "paired"
-        return "expired"
+        if self.hay_peer():
+            # Hubo peer pero ya no está vinculado (clave cambió, etc.)
+            return "expired"
+        return "waiting"
 
     def instantanea(self):
+        ahora = time.monotonic()
         return {
             "running": True,
             "ip": ip_lan(),
@@ -113,8 +130,10 @@ class Estado:
             "path": self.raiz,
             "pair_state": self.estado_vinculo(),
             "pair_remaining": self.ventana_restante(),
-            "synced": self.sincronizado(),
+            "synced": self.ultimo_sync_real > 0,  # hubó sync real al menos una vez
             "peer": self.peer_ip,
+            "last_activity_secs": int(ahora - self.ultimo_peer) if self.ultimo_peer > 0 else None,
+            "last_sync_secs": int(ahora - self.ultimo_sync_real) if self.ultimo_sync_real > 0 else None,
         }
 
 
@@ -460,8 +479,9 @@ def crear_handler(estado):
                                          daemon=True).start()   # precalienta hashes
                     except Exception:
                         n = -1
+                    # Marcar sync real completado (el panel de la Consola llama acá)
+                    estado.ultimo_sync_real = time.monotonic()
                     self._json(200, {"ok": True, "archivos": n,
-                                     "synced": estado.sincronizado(),
                                      "peer": estado.peer_ip})
                 elif ruta in ("/api/ui/pair", "/api/ui/open-pairing"):
                     estado.abrir_ventana()
@@ -651,11 +671,15 @@ button:disabled{opacity:.4;cursor:not-allowed}
 .sec:hover:not(:disabled){background:var(--idleh)}
 .sec.ok{color:var(--ok)}
 #stop:hover:not(:disabled){color:var(--err)}
+#pairinfo{font:11px "Segoe UI",system-ui,sans-serif;color:var(--tx2);margin-top:4px;line-height:1.3}
+#pairinfo .peer{color:var(--tx);font-weight:600}
+#pairinfo .dim{color:var(--tx2)}
 </style></head><body>
 <div class="wrap">
   <div class="status"><i class="dot" id="dot"></i><span id="st">Cargando</span><span id="key" title="Copiar clave"></span></div>
   <div id="route"></div>
-  <button class="main" id="sync" onclick="doSync()">Sincronizar</button>
+  <button class="main" id="sync" onclick="doSync()" title="La sincronización la inicia la Consola. Este botón solo recuenta archivos en el servidor.">Recuento de archivos</button>
+  <div id="pairinfo"></div>
   <div class="row">
     <button class="sec" id="pair" onclick="post('pair')">Vincular</button>
     <button class="sec" id="stop" onclick="post('stop')">Detener</button>
@@ -664,9 +688,15 @@ button:disabled{opacity:.4;cursor:not-allowed}
 <script>
 const $=id=>document.getElementById(id);
 const post=(p,b)=>fetch("/api/ui/"+p,{method:"POST",body:JSON.stringify(b||{})}).then(r=>r.json());
-let fullKey="",syncedLocal=false;
+let fullKey="";
+function fmtSecs(secs){
+  if(secs===null||secs===undefined||secs<0) return "—";
+  if(secs<60) return secs+"s";
+  if(secs<3600) return Math.floor(secs/60)+"m "+(secs%60)+"s";
+  return Math.floor(secs/3600)+"h "+Math.floor((secs%3600)/60)+"m";
+}
 async function doSync(){
-  try{const r=await post("sync");if(!(r&&r.ok===false))syncedLocal=true}catch(e){}
+  try{await post("sync")}catch(e){}
   tick();
 }
 $("key").onclick=()=>{
@@ -677,28 +707,57 @@ $("key").onclick=()=>{
 async function tick(){
   try{
     const s=await (await fetch("/api/state")).json();
-    if(!s.running)syncedLocal=false;
-    const synced=s.running&&(("synced" in s)?!!s.synced:syncedLocal);
-    $("dot").className="dot"+(s.running?" on":"");
-    $("st").textContent=s.running?"Conectado":"Desconectado";
-    $("st").title=s.running?s.ip+":"+s.port:"";
-    $("sync").disabled=!s.running;
-    $("sync").className="main"+(synced?" pri":"");
-    $("sync").textContent=synced?"Sincronizado ✓":"Sincronizar";
-    $("pair").disabled=!s.running;
-    $("stop").disabled=!s.running;
-    const ps=s.pair_state;
-    $("pair").className="sec"+(ps==="paired"?" ok":"");
-    $("pair").textContent=ps==="open"?"Vinculando "+s.pair_remaining+"s":ps==="paired"?"Vinculado ✓":"Vincular";
+    if(!s.running){
+      $("dot").className="dot";
+      $("st").textContent="Sin conexión";
+      $("sync").disabled=true;
+      $("pair").disabled=true;
+      $("stop").disabled=true;
+      $("pairinfo").textContent="";
+      return;
+    }
+    $("dot").className="dot on";
+    $("st").textContent="Servidor activo";
+    $("st").title=s.ip+":"+s.port;
+    $("sync").disabled=false;
+    $("pair").disabled=false;
+    $("stop").disabled=false;
     fullKey=s.key||"";
     $("key").textContent=fullKey?fullKey.slice(0,6)+"…":"";
     const route=s.path||s.route||s.dir||s.folder||"";
     $("route").textContent=route;
     $("route").title=route;
+    const ps=s.pair_state;
+    let pairHtml="";
+    if(ps==="waiting"){
+      pairHtml='<span class="dim">Esperando consola…</span>';
+      $("pair").className="sec";
+      $("pair").textContent="Vincular";
+    }else if(ps==="pairing"){
+      pairHtml='<span class="dim">Ventana de vinculaci&oacute;n abierta</span> ('+s.pair_remaining+'s)';
+      $("pair").className="sec";
+      $("pair").textContent="Vinculando "+s.pair_remaining+"s";
+    }else if(ps==="paired"){
+      let partes=[];
+      if(s.peer) partes.push('<span class="peer">'+s.peer+'</span>');
+      if(s.last_activity_secs!==null) partes.push('&uacute;ltima actividad hace '+fmtSecs(s.last_activity_secs));
+      if(s.last_sync_secs!==null) partes.push('<span class="ok">&uacute;ltima sincronizaci&oacute;n real hace '+fmtSecs(s.last_sync_secs)+'</span>');
+      pairHtml='Vinculado con '+partes.join(' · ');
+      $("pair").className="sec ok";
+      $("pair").textContent="Vinculado ✓";
+    }else{ // expired
+      pairHtml='<span class="dim">Vinculaci&oacute;n expirada</span>';
+      $("pair").className="sec";
+      $("pair").textContent="Vincular";
+    }
+    $("pairinfo").innerHTML=pairHtml;
   }catch(e){
-    $("dot").className="dot";$("st").textContent="Sin conexión";
-    $("sync").disabled=true;$("pair").disabled=true;$("stop").disabled=true;
-    $("sync").className="main";
+    $("dot").className="dot";
+    $("st").textContent="Sin conexi&oacute;n";
+    $("sync").disabled=true;
+    $("pair").disabled=true;
+    $("stop").disabled=true;
+    $("pairinfo").textContent="";
   }
 }
 tick();setInterval(tick,1000);
