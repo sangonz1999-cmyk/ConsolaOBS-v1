@@ -562,3 +562,65 @@ class TestPanelHTTP:
     def test_la_api_de_la_consola_pide_clave(self, servidor):
         for ruta in ("/ping", "/info", "/files"):
             assert servidor("GET", ruta)[0] == 401
+
+
+# ------------------------------------------- verde solo si se confirmo en ESTA sesion
+class TestConfirmacionDeSesion:
+    def _recordada(self, estado, ip="192.168.0.20"):
+        """Como al arrancar el servidor con un sync.peer viejo que contesta /ping."""
+        M.guardar_peer(ip, 4456)
+        assert estado.cargar_peer_guardado() is True
+        assert estado.verificar_peer(http_ok()) is True
+
+    def test_recordada_que_contesta_ping_no_es_ok(self, estado):
+        self._recordada(estado)
+        assert estado.vinculo() == "guardada"
+        assert estado.instantanea()["archivos"]["estado"] == "pendiente"
+        assert estado.instantanea()["peer_confirmado"] is False
+
+    def test_recordada_no_comprueba_archivos_ni_acepta_pedido(self, estado):
+        self._recordada(estado)
+        assert estado.toca_comprobar() is False
+        assert estado.pedir_comprobacion() == (False, "Primero vinculá")
+        assert estado.comprobar_archivos(http=http_ok(b"[]"), listar_local=lambda r: []) is False
+
+    def test_ping_e_info_de_la_consola_no_confirman(self, estado):
+        self._recordada(estado)
+        estado.nota_actividad_peer("/ping", "GET", "192.168.0.20")
+        estado.nota_actividad_peer("/info", "GET", "192.168.0.20")
+        assert estado.vinculo() == "guardada"
+
+    @pytest.mark.parametrize("ruta,metodo", [("/files", "GET"), ("/download", "GET"),
+                                              ("/upload", "POST"), ("/file", "DELETE")])
+    def test_sync_real_desde_la_ip_del_peer_confirma(self, estado, ruta, metodo):
+        self._recordada(estado)
+        estado.nota_actividad_peer(ruta, metodo, "192.168.0.20")
+        assert estado.vinculo() == "ok"
+
+    def test_sync_desde_otra_ip_no_confirma(self, estado):
+        self._recordada(estado)
+        estado.nota_actividad_peer("/files", "GET", "192.168.0.77")
+        assert estado.vinculo() == "guardada"
+
+    def test_ip_ipv4_mapeada_cuenta_como_la_misma(self, estado):
+        self._recordada(estado)
+        estado.nota_actividad_peer("/files", "GET", "::ffff:192.168.0.20")
+        assert estado.vinculo() == "ok"
+
+    def test_un_pair_nuevo_si_confirma(self, estado):
+        vincular(estado)
+        assert estado.vinculo() == "ok"
+        assert estado.instantanea()["peer_confirmado"] is True
+
+    def test_al_reiniciar_vuelve_a_recordada(self, estado):
+        vincular(estado)
+        assert estado.vinculo() == "ok"
+        assert estado.cargar_peer_guardado() is True   # arranque nuevo
+        estado.verificar_peer(http_ok())
+        assert estado.vinculo() == "guardada"
+
+    def test_confirmada_que_deja_de_responder_es_sin_respuesta(self, estado):
+        self._recordada(estado)
+        estado.nota_actividad_peer("/files", "GET", "192.168.0.20")
+        estado.verificar_peer(http_falla(OSError("caida")))
+        assert estado.vinculo() == "sin_respuesta"

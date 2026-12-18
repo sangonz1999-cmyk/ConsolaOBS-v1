@@ -97,6 +97,12 @@ def log(msg):
 #    Peer guardado pero sin respuesta => "sin_respuesta". Ventana de vinculacion
 #    abierta (boton Vincular, 120 s) y sin vinculo verificado => "esperando".
 #    Al arrancar la ventana esta CERRADA: solo se abre a pedido.
+#    "ok" ademas exige CONFIRMACION DE ESTA SESION: un PAIR hecho desde que
+#    arranco este servidor, o la Consola sincronizando de verdad (GET /files,
+#    /download, /upload o DELETE /file desde la IP del peer). Una IP que solo
+#    esta GUARDADA en sync.peer y contesta /ping NO es "vinculado": es
+#    "guardada" (neutro). /ping e /info no confirman nada (la Consola los
+#    usa por su cuenta, sin que nadie haya vinculado ni sincronizado).
 # 2. ARCHIVOS. "Comprobar archivos" es SOLO LECTURA: pide GET /files a la Consola
 #    y lo compara con el listado local (mismas reglas y alcance que
 #    motor.comparar, sin historial). No copia ni borra nada. Resultado:
@@ -257,6 +263,20 @@ def _msg_http(ip, puerto, status):
     return "La Consola (%s:%d) respondió con error HTTP %d." % (ip, puerto, status)
 
 
+RUTAS_DE_SYNC = ("/files", "/download", "/upload", "/file")
+
+
+def _misma_ip(a, b):
+    """Compara IPs tolerando el prefijo ::ffff: de IPv4 mapeada. Nunca lanza."""
+    try:
+        def n(x):
+            x = str(x or "").strip().lower()
+            return x[7:] if x.startswith("::ffff:") else x
+        return n(a) == n(b)
+    except Exception:
+        return False
+
+
 class Estado:
     def __init__(self, raiz, puerto, key, reloj=time.monotonic):
         self._reloj = reloj
@@ -269,6 +289,7 @@ class Estado:
         self.peer_port = 0
         self.peer_ok = None           # None = todavia sin verificar
         self.peer_error = ""
+        self.peer_confirmado = False  # vinculo o sync real EN ESTA SESION
         self.archivos = self._archivos_vacio()
         self._forzar = False          # pedido manual o de vinculo nuevo
         self._post_sync = False       # la Consola pidio /files: comprobar al quedar quieta
@@ -304,6 +325,7 @@ class Estado:
         with self._l:
             self.peer_ip, self.peer_port = ip, puerto
             self.peer_ok, self.peer_error = None, ""
+            self.peer_confirmado = False   # recordada != vinculada ahora
         return bool(ip)
 
     def registrar_peer(self, ip, puerto):
@@ -312,6 +334,7 @@ class Estado:
         with self._l:
             self.peer_ip, self.peer_port = ip, int(puerto)
             self.peer_ok, self.peer_error = None, ""
+            self.peer_confirmado = True    # PAIR hecho ahora
             self.archivos = self._archivos_vacio()
             self.fin_ventana = 0.0
         guardar_peer(ip, puerto)
@@ -319,12 +342,18 @@ class Estado:
         self.despertar.set()
 
     def vinculo(self):
-        """no | esperando | ok | sin_respuesta"""
+        """no | esperando | guardada | ok | sin_respuesta
+
+        guardada = hay una Consola recordada en sync.peer pero NADA la
+        confirmó en esta sesión (ni PAIR ni sync real): no se muestra verde."""
         with self._l:
-            if self.ventana_restante() > 0 and self.peer_ok is not True:
+            vivo = self.peer_ok is True and self.peer_confirmado
+            if self.ventana_restante() > 0 and not vivo:
                 return "esperando"
             if not self.peer_ip:
                 return "no"
+            if not self.peer_confirmado:
+                return "guardada"
             return "ok" if self.peer_ok is True else "sin_respuesta"
 
     def verificar_peer(self, http=None):
@@ -353,17 +382,24 @@ class Estado:
         return ok
 
     # --- archivos
-    def nota_actividad_peer(self, ruta, metodo):
-        """La Consola nos pidio algo (autenticado). GET /files = empezo un sync."""
+    def nota_actividad_peer(self, ruta, metodo, ip=None):
+        """La Consola nos pidio algo (autenticado). GET /files = empezo un sync.
+        Si el pedido es de sync real (no /ping ni /info) y viene de la IP del
+        peer guardado, queda confirmada para esta sesion (-> "ok")."""
         with self._l:
             self._ultima_act_peer = self._reloj()
             if metodo == "GET" and ruta == "/files":
                 self._post_sync = True
+            if ip is not None and self.peer_ip and _misma_ip(ip, self.peer_ip) \
+                    and ruta in RUTAS_DE_SYNC:
+                if not self.peer_confirmado:
+                    log("Sync real desde %s: vinculo confirmado en esta sesion." % ip)
+                self.peer_confirmado = True
 
     def pedir_comprobacion(self):
         """Pedido manual. Devuelve (ok, detalle)."""
         with self._l:
-            if self.peer_ok is not True:
+            if self.peer_ok is not True or not self.peer_confirmado:
                 return False, "Primero vinculá"
             self._forzar = True
         self.despertar.set()
@@ -371,7 +407,7 @@ class Estado:
 
     def toca_comprobar(self):
         with self._l:
-            if self.peer_ok is not True or self._comprobando:
+            if self.peer_ok is not True or not self.peer_confirmado or self._comprobando:
                 return False
             ahora = self._reloj()
             a = self.archivos
@@ -387,7 +423,7 @@ class Estado:
         http = http or pedir
         listar_local = listar_local or listar
         with self._l:
-            if self.peer_ok is not True or self._comprobando:
+            if self.peer_ok is not True or not self.peer_confirmado or self._comprobando:
                 return False
             self._comprobando = True
             self._forzar = False
@@ -457,6 +493,7 @@ class Estado:
                 "vinculo": v,
                 "peer": self.peer_ip,
                 "peer_port": self.peer_port,
+                "peer_confirmado": self.peer_confirmado,
                 "peer_error": self.peer_error if v == "sin_respuesta" else "",
                 "verificando": bool(self.peer_ip) and self.peer_ok is None,
                 "ventana_restante": self.ventana_restante(),
@@ -708,7 +745,8 @@ def crear_handler(estado):
             if ok and not self._es_local():
                 # solo se anota que la Consola hablo (para detectar fin de sync);
                 # el peer vinculado lo fija unicamente un PAIR / sync.peer
-                estado.nota_actividad_peer(urlparse(self.path).path, self.command)
+                estado.nota_actividad_peer(urlparse(self.path).path, self.command,
+                                           self.client_address[0])
             return ok
 
         def _panel_ok(self, es_post=False):
@@ -1102,7 +1140,7 @@ $("key").onclick=()=>{
 };
 function onPair(){
   if(!last)return;
-  if(last.vinculo==="no"||(last.vinculo==="sin_respuesta"&&!last.verificando))post("open-pairing").then(tick).catch(()=>{});
+  if(last.vinculo==="no"||last.vinculo==="guardada"||(last.vinculo==="sin_respuesta"&&!last.verificando))post("open-pairing").then(tick).catch(()=>{});
 }
 function onCheck(){post("check-files").then(tick).catch(()=>{})}
 function disarm(){armed=0;pintarReiniciar()}
@@ -1144,6 +1182,10 @@ function pintar(s){
     m.className="main warn";m.textContent="Sin respuesta de "+peer;
     m.title="Click para volver a vincular";
     hint=(s.peer_error||"La Consola no contesta.")+" Click para volver a vincular.";
+  }else if(v==="guardada"){
+    m.className="main";m.textContent="Vincular";
+    m.title="Abre la vinculación por 120 s";
+    hint="Consola recordada: "+peer+" (sin vincular ni sincronizar en esta sesión). Click para vincular.";
   }else{
     m.className="main";m.textContent="Vincular";
     m.title="Abre la vinculación por 120 s";
@@ -1154,7 +1196,7 @@ function pintar(s){
   c.disabled=false;
   if(v!=="ok"){
     c.className="sec";c.disabled=true;c.textContent="Comprobar archivos";
-    c.title=(v==="sin_respuesta")?(s.verificando?"Verificando la Consola…":"La Consola no responde"):"Primero vinculá";
+    c.title=(v==="sin_respuesta")?(s.verificando?"Verificando la Consola…":"La Consola no responde"):(v==="guardada"?"Todavía no vinculaste ni sincronizaste en esta sesión":"Primero vinculá");
   }else{
     c.title="Compara los archivos con la Consola (no copia ni borra nada)";
     if(a.estado==="ok"){
