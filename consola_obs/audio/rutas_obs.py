@@ -9,10 +9,16 @@ La solución: guardar rutas RELATIVAS a assets/ y, solo cuando el OBS
 está en otra PC, anteponerle la "carpeta base del OBS" (un ajuste que
 se pide una sola vez y queda guardado). Misma PC = ruta directa,
 cero cambio de comportamiento.
+
+REGLA DE ORO: NUNCA escribir en una fuente de OBS la ruta local de la
+consola. La ruta SIEMPRE se arma con la raíz de la PC de OBS (el
+`root` de /info, validado) + la ruta relativa. Si no hay raíz válida
+para OBS remoto, NO se escribe nada y se avisa CLARAMENTE.
 """
 import os
 import re
 import threading
+from pathlib import PurePosixPath, PureWindowsPath
 
 from consola_obs import estado as E
 from consola_obs import constantes as C
@@ -84,6 +90,37 @@ def _es_ruta_absoluta_obs(base):
     if b.startswith("/") or b.startswith("\\"):
         return True
     return bool(re.match(r"^[A-Za-z]:", b))
+
+
+def _estilo_ruta_obs(base):
+    """Detecta el estilo de ruta del OBS: 'posix' (Linux/macOS, empieza
+    con /) o 'windows' (letra de unidad o \\\\). Nunca lanza."""
+    try:
+        b = (base or "").strip()
+        if not b:
+            return "posix"  # por defecto seguro
+        if b.startswith("/"):
+            return "posix"
+        if b.startswith("\\") or re.match(r"^[A-Za-z]:", b):
+            return "windows"
+    except Exception:
+        pass
+    return "posix"
+
+
+def _unir_ruta_obs(base, relativa):
+    """Une base + relativa usando el estilo correcto del OBS (no el de
+    la consola). Devuelve ruta con separador '/' (aceptado por OBS en
+    ambos sistemas). Nunca lanza; si falla, cae a join simple."""
+    try:
+        estilo = _estilo_ruta_obs(base)
+        if estilo == "posix":
+            return str(PurePosixPath(base) / relativa).replace("\\", "/")
+        else:
+            return str(PureWindowsPath(base) / relativa).replace("\\", "/")
+    except Exception:
+        # Fallback seguro: normalizar a '/'
+        return os.path.join(base, relativa).replace("\\", "/")
 
 
 def _base_valida_para_obs(base, plataforma):
@@ -393,18 +430,31 @@ def resolver_para_obs(ruta_local):
     (base_obs + relativa) si el OBS está en otra PC. Siempre con
     barras '/' (las acepta OBS en Windows y son obligatorias en
     Linux; por eso se normalizan AMBOS separadores: la base remota
-    puede venir con el estilo del otro sistema). Nunca lanza."""
+    puede venir con el estilo del otro sistema).
+
+    REGLA: Si el OBS es remoto y NO hay base válida configurada,
+    devuelve "" (vacío) para NO escribir la ruta local de la consola.
+    El caller debe manejar el caso vacío y avisar al usuario. Nunca lanza."""
     try:
         if not ruta_local:
             return ruta_local
         if not obs_en_otra_pc():
+            # Misma PC: ruta directa con separador estándar
             return str(ruta_local).replace("\\", "/")
+        # OBS remoto: NECESITAMOS base válida
         base = base_obs()
         if not base:
-            return str(ruta_local).replace("\\", "/")
-        return os.path.join(base, relativizar(ruta_local)).replace("\\", "/")
+            # SIN base configurada para OBS remoto: NO devolvemos la ruta local
+            # (sería D:/... en un Linux y no sonaría nada). Devolvemos vacío
+            # para que el caller avise al usuario.
+            return ""
+        if not _es_ruta_absoluta_obs(base):
+            # Base inválida: no es absoluta
+            return ""
+        rel = relativizar(ruta_local)
+        return _unir_ruta_obs(base, rel)
     except Exception:
-        return ruta_local
+        return ""
 
 
 def _base_de_local_file(archivo):
@@ -511,6 +561,7 @@ def escribir_diagnostico_rutas(nombre_fuente=None, ruta_local=None, root_info=""
       (b) la que reportó /info,
       (c) la real en la PC del OBS (local_file del propio OBS, o la
           esperada armando root + relativa).
+    Incluye: estilo de ruta detectado, si coincide con carpeta local de la consola.
     Se sobreescribe en cada verificación. Nunca lanza."""
     try:
         import datetime
@@ -534,11 +585,23 @@ def escribir_diagnostico_rutas(nombre_fuente=None, ruta_local=None, root_info=""
             estado = "OK (coinciden)"
         elif verificado is False:
             estado = "NO coincide: no se guardó la Carpeta OBS"
+        # Detectar estilo de ruta del root
+        estilo = _estilo_ruta_obs(root) if root != "(sin respuesta /info)" else "desconocido"
+        # Aviso si root coincide con carpeta local de la consola (misma PC)
+        aviso_misma_pc = ""
+        try:
+            local_assets = os.path.abspath(R.CARPETA_ASSETS).replace("\\", "/")
+            root_norm = root.replace("\\", "/").rstrip("/")
+            if root_norm and root_norm == local_assets:
+                aviso_misma_pc = "  ⚠ AVISO: root de /info coincide con la carpeta assets LOCAL de esta consola. ¿Estás probando en una sola PC?"
+        except Exception:
+            pass
         lineas = [
             "Diagnóstico de rutas OBS (mismo sonido en las 3 líneas)",
             f"Fecha: {datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
             f"Fuente OBS: {nombre_fuente}",
             f"Relativa en assets: {rel}",
+            f"Estilo de ruta detectado (OBS): {estilo}",
             "",
             f"(a) Ruta ENVIADA a OBS : {enviada}",
             f"(b) root de /info       : {root}",
@@ -546,6 +609,8 @@ def escribir_diagnostico_rutas(nombre_fuente=None, ruta_local=None, root_info=""
             "",
             f"Resultado: {estado}",
         ]
+        if aviso_misma_pc:
+            lineas.append(aviso_misma_pc)
         if motivo:
             lineas.append(f"Motivo: {motivo}")
         with open(ARCHIVO_DIAGNOSTICO_RUTAS, "w", encoding="utf-8") as f:
@@ -591,7 +656,10 @@ def ruta_para_enviar(nombre_fuente, ruta_local):
     del OBS (ej lo pusiste a mano con Examinar) y lo que calcularíamos
     nosotros es inválido allá (típico: sin base saldría D:/... en un
     Linux), NO se pisa: se usa el que ya está (y se aprende la base de
-    él). Si lo nuestro vale, se fija como siempre. Nunca lanza."""
+    él). Si lo nuestro vale, se fija como siempre.
+
+    Si no hay base válida para OBS remoto, devuelve ("", False) y
+    registra aviso en log_conexion para que la UI lo muestre. Nunca lanza."""
     try:
         if not E.conectado:
             return ruta_local, True
@@ -601,8 +669,19 @@ def ruta_para_enviar(nombre_fuente, ruta_local):
             remoto = False
         if not remoto:
             return resolver_para_obs(ruta_local), True
+        # OBS remoto
         plataforma = _plataforma_obs()
         nuestra = resolver_para_obs(ruta_local)
+        if not nuestra:
+            # SIN base válida: no escribimos nada y avisamos
+            try:
+                mod_red.log_conexion(
+                    "BASE_OBS",
+                    "OBS remoto sin Carpeta OBS válida: no se puede armar ruta para '{}'. "
+                    "Sincronizá o poné la ruta a mano en Ajustes -> Conexión -> Carpeta OBS.".format(nombre_fuente))
+            except Exception:
+                pass
+            return "", False
         actual = _leer_archivo_actual(nombre_fuente)
         if (actual
                 and _base_valida_para_obs(actual, plataforma) is None
@@ -614,7 +693,7 @@ def ruta_para_enviar(nombre_fuente, ruta_local):
         try:
             return resolver_para_obs(ruta_local), True
         except Exception:
-            return ruta_local, True
+            return "", False
 
 
 def reintentar_si_no_arranca(nombre_fuente, sigue_vigente, espera_seg=2.5):

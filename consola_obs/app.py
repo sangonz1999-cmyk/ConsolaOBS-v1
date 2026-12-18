@@ -540,9 +540,8 @@ def main():
 
 
     def _refrescar_hint_base_obs():
-        # Hint inline (sin carteles): si el OBS es remoto y la base no
-        # sirve, la etiqueta lo dice en ámbar; si la base puesta no
-        # produce audio allá (verificado por sondeo), también.
+        # Hint inline: si el OBS es remoto y la base no sirve, avisa CLARO.
+        # Si no hay base para OBS remoto: advertencia ROJA persistente.
         try:
             etiqueta = E._etiqueta_base_obs
         except Exception:
@@ -556,15 +555,26 @@ def main():
         except Exception:
             dudosa = False
         try:
+            remoto = mod_rutas_obs.obs_en_otra_pc()
+        except Exception:
+            remoto = False
+        try:
             if motivo == "está vacía":
-                # Sin alarma falsa: con ruta manual adoptada el stream
-                # anda igual; el texto es condicional, no sentencia.
-                etiqueta.config(
-                    text="Si el OBS está en otra PC, sincronizá una vez "
-                         "(se completa sola) o poné acá la ruta de "
-                         "assets de esa PC (se guarda sola).",
-                    fg="#8fa0bd",
-                )
+                if remoto:
+                    # OBS remoto SIN base: AVISO FUERTE
+                    etiqueta.config(
+                        text="⚠ OBS EN OTRA PC SIN CARPETA OBS: los sonidos NO van a sonar. "
+                             "Sincronizá una vez (se detecta sola) o escribí la ruta de "
+                             "assets de esa PC (ej: /home/user/ConsolaOBS/assets).",
+                        fg="#ff5d6c",
+                    )
+                else:
+                    etiqueta.config(
+                        text="Si el OBS está en otra PC, sincronizá una vez "
+                             "(se completa sola) o poné acá la ruta de "
+                             "assets de esa PC (se guarda sola).",
+                        fg="#8fa0bd",
+                    )
             elif motivo:
                 etiqueta.config(
                     text=f"Carpeta OBS {motivo}: el stream queda mudo. "
