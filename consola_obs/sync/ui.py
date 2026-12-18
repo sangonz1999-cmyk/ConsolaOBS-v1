@@ -172,6 +172,75 @@ def _ip_parece_clave(texto):
         return False
 
 
+COLOR_SINCRONIZANDO = "#ffb84d"
+PUNTOS_INTERVALO_MS = 450
+
+
+def texto_con_puntos(base, paso):
+    """'Sincronizando' + 0..3 puntos según el paso (aparecen de a uno y vuelven
+    a desaparecer). Siempre del mismo largo (rellena con espacios) para que el
+    texto no 'salte' al animarse. Pura."""
+    n = int(paso) % 4
+    return base + "." * n + " " * (3 - n)
+
+
+def animar_puntos(base="Sincronizando", color=COLOR_SINCRONIZANDO,
+                  intervalo_ms=PUNTOS_INTERVALO_MS):
+    """Anima los puntos de la etiqueta de estado mientras dura una tarea.
+    Va con after() en el hilo de la UI (no abre hilos ni bloquea). Devuelve
+    detener(). Se frena sola si otra parte del programa cambia el texto de la
+    etiqueta (no le pisa un resultado) o si algo de Tk falla. Nunca lanza."""
+    est = {"vivo": True, "paso": 1, "id": None, "ultimo": None}
+
+    def _tick():
+        if not est["vivo"]:
+            return
+        try:
+            if est["ultimo"] is not None and \
+                    E.etiqueta_sync_estado.cget("text") != est["ultimo"]:
+                est["vivo"] = False      # otro cambió el texto: no se pisa
+                return
+            texto = texto_con_puntos(base, est["paso"])
+            est["paso"] += 1
+            E.etiqueta_sync_estado.config(text=texto, fg=color)
+            est["ultimo"] = texto
+            est["id"] = E.ventana.after(intervalo_ms, _tick)
+        except Exception:
+            est["vivo"] = False
+
+    def detener():
+        est["vivo"] = False
+        try:
+            if est["id"] is not None:
+                E.ventana.after_cancel(est["id"])
+        except Exception:
+            pass
+        est["id"] = None
+
+    _tick()
+    return detener
+
+
+def _iniciar_puntos():
+    """Arranca la animación (frena una anterior si había: nunca dos a la vez)."""
+    _detener_puntos()
+    try:
+        E._detener_puntos_sync = animar_puntos("Sincronizando")
+    except Exception:
+        E._detener_puntos_sync = None
+
+
+def _detener_puntos():
+    """Frena la animación. Se llama ANTES de escribir el texto final."""
+    try:
+        detener = getattr(E, "_detener_puntos_sync", None)
+        E._detener_puntos_sync = None
+        if detener:
+            detener()
+    except Exception:
+        pass
+
+
 def sincronizar_ahora():
     """Handler del botón: guarda IP/puerto, abre el log y sincroniza
     en hilo daemon (la UI nunca se congela)."""
@@ -192,10 +261,10 @@ def sincronizar_ahora():
             return
         cfg_sync.guardar({"ip_remota": ip, "puerto": puerto})
         try:
-            E.etiqueta_sync_estado.config(text="Sincronizando…", fg="#ffb84d")
             E.boton_sync.config(state="disabled", text="SINCRONIZANDO…")
         except Exception:
             pass
+        _iniciar_puntos()
         abrir_ventana_log()
         _log_a_ventana(f"--- Sync con {ip}:{puerto} ---")
     except Exception as e:
@@ -212,6 +281,18 @@ def sincronizar_ahora():
                 mod_red.log_conexion("SYNC", linea)
             except Exception:
                 pass
+        # Definida ANTES de usarse: si planificar() falla, esta función tiene
+        # que existir (antes se definía después y la pantalla quedaba trabada
+        # en "Sincronizando…" con el botón deshabilitado).
+        def _terminar_con_error(mensaje):
+            _detener_puntos()
+            try:
+                E.boton_sync.config(state="normal", text="🔄 SINCRONIZAR CON LA OTRA PC")
+                E.etiqueta_sync_estado.config(text="No se pudo.", fg="#ff5d6c")
+                messagebox.showwarning("Sincronización", mensaje)
+            except Exception:
+                pass
+
         try:
             plan, ctx = motor_sync.planificar(log=_log)
         except Exception as e:
@@ -222,14 +303,6 @@ def sincronizar_ahora():
             except Exception:
                 pass
             return
-
-        def _terminar_con_error(mensaje):
-            try:
-                E.boton_sync.config(state="normal", text="🔄 SINCRONIZAR CON LA OTRA PC")
-                E.etiqueta_sync_estado.config(text="No se pudo.", fg="#ff5d6c")
-                messagebox.showwarning("Sincronización", mensaje)
-            except Exception:
-                pass
 
         # Los borrados se confirman SIEMPRE (nada se borra solo): Sí =
         # todo, No = sólo copiar lo nuevo.
@@ -279,6 +352,7 @@ def sincronizar_ahora():
             pass
 
         def _terminar():
+            _detener_puntos()
             try:
                 E.boton_sync.config(state="normal", text="🔄 SINCRONIZAR CON LA OTRA PC")
             except Exception:

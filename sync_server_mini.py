@@ -64,6 +64,9 @@ PING_TIMEOUT = 3.0
 FILES_TIMEOUT = 300.0   # /files hashea toda la musica en la Consola: puede tardar
 RECHEQUEO_SEG = 300.0   # con el vinculo vivo, se vuelve a comprobar cada 5 min
 QUIETO_SEG = 8.0        # tras un sync de la Consola: esperar este silencio y comprobar
+SYNC_ACTIVO_SEG = 6.0   # tras el ultimo pedido de sync de la Consola se sigue mostrando "sincronizando"
+SYNC_COLGADO_SEG = 300.0  # tope: un pedido "en curso" sin novedades por tanto tiempo ya no cuenta
+RUTAS_CONTADAS = ("/download", "/upload")   # una transferencia de archivo = un pedido de estos
 # Alcance y tolerancia IGUALES a motor.py (ALCANCE_SYNC / TOL_MTIME_SEG).
 ALCANCE_SYNC = ("Sondidos_pad/", "Imagenes_pad/", "Musica/")
 TOL_MTIME_SEG = 2.0
@@ -294,6 +297,10 @@ class Estado:
         self._forzar = False          # pedido manual o de vinculo nuevo
         self._post_sync = False       # la Consola pidio /files: comprobar al quedar quieta
         self._ultima_act_peer = 0.0
+        self._sync_vuelo = 0          # pedidos de sync de la Consola que estan en curso ahora
+        self._sync_ult = None         # ultimo inicio/fin de un pedido de sync de la Consola
+        self._sync_hechos = 0         # archivos (subida/bajada) que pidio en este sync
+        self._sync_total = None       # pendientes segun la ultima comprobacion (None = no se sabe)
         self._comprobando = False
         self.reiniciar = False
         self.httpd = None
@@ -385,9 +392,12 @@ class Estado:
     def nota_actividad_peer(self, ruta, metodo, ip=None):
         """La Consola nos pidio algo (autenticado). GET /files = empezo un sync.
         Si el pedido es de sync real (no /ping ni /info) y viene de la IP del
-        peer guardado, queda confirmada para esta sesion (-> "ok")."""
+        peer guardado, queda confirmada para esta sesion (-> "ok").
+        Devuelve True si es un pedido de sync real del peer: queda "en curso"
+        hasta que se llame a fin_actividad_peer() (lo hace el manejador HTTP)."""
         with self._l:
-            self._ultima_act_peer = self._reloj()
+            ahora = self._reloj()
+            self._ultima_act_peer = ahora
             if metodo == "GET" and ruta == "/files":
                 self._post_sync = True
             if ip is not None and self.peer_ip and _misma_ip(ip, self.peer_ip) \
@@ -395,6 +405,43 @@ class Estado:
                 if not self.peer_confirmado:
                     log("Sync real desde %s: vinculo confirmado en esta sesion." % ip)
                 self.peer_confirmado = True
+                self._anotar_sync(ahora, ruta)
+                return True
+        return False
+
+    def _anotar_sync(self, ahora, ruta):
+        """Con el lock tomado. Arranca una corrida nueva si hubo silencio (cuenta
+        desde cero y toma de base lo que dijo la ultima comprobacion)."""
+        if not self._sync_activo_l(ahora):
+            a = self.archivos
+            base = (a["faltan_aqui"] + a["faltan_alla"] + a["diferentes"]
+                    if a["estado"] == "diferencias" else 0)
+            self._sync_hechos = 0
+            self._sync_total = base or None
+            self._sync_vuelo = 0
+        self._sync_ult = ahora
+        self._sync_vuelo += 1
+        if ruta in RUTAS_CONTADAS:
+            self._sync_hechos += 1
+
+    def fin_actividad_peer(self):
+        """Termino un pedido de sync del peer (con exito o no)."""
+        with self._l:
+            self._sync_vuelo = max(0, self._sync_vuelo - 1)
+            self._sync_ult = self._reloj()
+
+    def _sync_activo_l(self, ahora):
+        """Con el lock tomado: hay un pedido en curso, o el ultimo fue hace poco."""
+        if self._sync_ult is None:
+            return False
+        quieto = ahora - self._sync_ult
+        if self._sync_vuelo > 0:
+            return quieto <= SYNC_COLGADO_SEG
+        return quieto <= SYNC_ACTIVO_SEG
+
+    def sincronizando(self):
+        with self._l:
+            return self._sync_activo_l(self._reloj())
 
     def pedir_comprobacion(self):
         """Pedido manual. Devuelve (ok, detalle)."""
@@ -410,6 +457,8 @@ class Estado:
             if self.peer_ok is not True or not self.peer_confirmado or self._comprobando:
                 return False
             ahora = self._reloj()
+            if self._sync_activo_l(ahora):
+                return False      # a mitad de un sync la comparacion no vale
             a = self.archivos
             if self._forzar or a["estado"] == "pendiente":
                 return True
@@ -481,6 +530,7 @@ class Estado:
             v = self.vinculo()
             ahora = self._reloj()
             a = self.archivos
+            activo = self._sync_activo_l(ahora)
             hace = None
             if a["ts"] is not None and a["estado"] in ("ok", "diferencias", "error"):
                 hace = max(0, int(ahora - a["ts"]))
@@ -504,6 +554,11 @@ class Estado:
                     "diferentes": a["diferentes"],
                     "hace_seg": hace if v == "ok" else None,
                     "detalle": a["detalle"] if v == "ok" else "",
+                },
+                "sync": {
+                    "activo": activo,
+                    "hechos": self._sync_hechos if activo else 0,
+                    "total": self._sync_total if activo else None,
                 },
             }
 
@@ -718,6 +773,21 @@ def iniciar_discovery(estado, puerto_disc=PUERTO_DISCOVERY):
 def crear_handler(estado):
     class Manejador(BaseHTTPRequestHandler):
         server_version = "ConsolaOBS-SyncMini/2.0"
+        _sync_en_vuelo = False
+
+        def handle_one_request(self):
+            """Avisa al Estado cuando termina un pedido de sync (aunque falle o
+            el cliente corte), para que el panel sepa que sigue o que paro."""
+            self._sync_en_vuelo = False
+            try:
+                super().handle_one_request()
+            finally:
+                if self._sync_en_vuelo:
+                    self._sync_en_vuelo = False
+                    try:
+                        estado.fin_actividad_peer()
+                    except Exception:
+                        pass
 
         def log_message(self, fmt, *args):
             try:
@@ -745,8 +815,9 @@ def crear_handler(estado):
             if ok and not self._es_local():
                 # solo se anota que la Consola hablo (para detectar fin de sync);
                 # el peer vinculado lo fija unicamente un PAIR / sync.peer
-                estado.nota_actividad_peer(urlparse(self.path).path, self.command,
-                                           self.client_address[0])
+                if estado.nota_actividad_peer(urlparse(self.path).path, self.command,
+                                              self.client_address[0]):
+                    self._sync_en_vuelo = True
             return ok
 
         def _panel_ok(self, es_post=False):
@@ -1103,6 +1174,12 @@ button:disabled{opacity:.4;cursor:not-allowed}
 .mini.arm{color:#fff;background:var(--err);border-color:var(--err)}
 #hint,#detail{font:11px "Segoe UI",system-ui,sans-serif;color:var(--tx2);line-height:1.3;margin-top:-4px}
 #hint:empty,#detail:empty{display:none}
+.sec.sync:disabled{opacity:1;cursor:progress}
+.pts i{font-style:normal;opacity:0;animation:pt 1.2s infinite}
+.pts i:nth-child(2){animation-delay:.2s}
+.pts i:nth-child(3){animation-delay:.4s}
+@keyframes pt{0%,100%{opacity:0}30%,70%{opacity:1}}
+@media (prefers-reduced-motion:reduce){.pts i{animation:none;opacity:1}}
 </style></head><body>
 <div class="wrap">
   <div class="status"><i class="dot" id="dot"></i><span id="st">Cargando</span><span id="key" title="Copiar clave"></span></div>
@@ -1193,11 +1270,27 @@ function pintar(s){
   $("hint").textContent=hint;
 
   const c=$("chk");let det="";
+  const sy=s.sync||{};
   c.disabled=false;
-  if(v!=="ok"){
+  if(v==="ok"&&sy.activo){
+    // La Consola esta sincronizando ahora: los puntos se arman UNA vez
+    // (si se re-escribieran cada segundo la animacion se reiniciaria).
+    if(c.dataset.modo!=="sync"){
+      c.innerHTML='Sincronizando<span class="pts"><i>.</i><i>.</i><i>.</i></span>';
+      c.dataset.modo="sync";
+    }
+    c.className="sec warn sync";c.disabled=true;
+    c.title="La Consola está sincronizando archivos ahora";
+    const h=sy.hechos||0,t=sy.total;
+    if(!h)det="La Consola está comparando archivos…";
+    else if(t&&h<=t)det="Archivo "+h+" de "+t+" (según la última comprobación)";
+    else det="Van "+h+" archivos";
+  }else if(v!=="ok"){
+    c.dataset.modo="";
     c.className="sec";c.disabled=true;c.textContent="Comprobar archivos";
     c.title=(v==="sin_respuesta")?(s.verificando?"Verificando la Consola…":"La Consola no responde"):(v==="guardada"?"Todavía no vinculaste ni sincronizaste en esta sesión":"Primero vinculá");
   }else{
+    c.dataset.modo="";
     c.title="Compara los archivos con la Consola (no copia ni borra nada)";
     if(a.estado==="ok"){
       c.className="sec ok";c.textContent="✓ Archivos al día";det="Comprobado "+hace(a.hace_seg);
