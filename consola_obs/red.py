@@ -60,28 +60,48 @@ def log_conexion(paso, detalle=""):
         pass
 
 
+def _es_ip_lan_valida(ip):
+    """True si la IP parece una IP de LAN real (no VPN, Docker, Hyper-V, etc.)."""
+    if not ip or not isinstance(ip, str):
+        return False
+    partes = ip.split(".")
+    if len(partes) != 4:
+        return False
+    try:
+        octetos = [int(p) for p in partes]
+    except ValueError:
+        return False
+    # Rangos privados válidos para LAN real
+    if octetos[0] == 192 and octetos[1] == 168:
+        return True  # 192.168.x.x
+    if octetos[0] == 10:
+        return True  # 10.x.x.x
+    if octetos[0] == 172 and 16 <= octetos[1] <= 31:
+        return True  # 172.16-31.x.x
+    return False
+
+
 def obtener_todas_ips_locales():
-    """Todas las IPv4 locales utiles (sin loopback ni link-local)."""
+    """Todas las IPv4 locales útiles (solo LAN real, sin loopback, link-local, VPN, Docker, Hyper-V, etc.)."""
     ips = []
-    # 1) La IP de la interfaz que saldria a internet (no manda nada,
-    # solo pregunta al SO que interfaz usaria).
+    # 1) La IP de la interfaz que saldría a internet (no manda nada,
+    # solo pregunta al SO qué interfaz usaría). Esta es la MÁS fiable.
     try:
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         s.settimeout(2)
         s.connect(("8.8.8.8", 80))
         ip = s.getsockname()[0]
         s.close()
-        if ip and not ip.startswith("127."):
+        if _es_ip_lan_valida(ip):
             ips.append(ip)
     except Exception:
         pass
-    # 2) Las que informa el hostname (puede traer varias).
+    # 2) Las que informa el hostname (puede traer varias, incluyendo VPN, Docker, Hyper-V, etc.).
+    # Solo aceptamos las que pasen el filtro de LAN válida.
     try:
         for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
             ip = info[4][0]
-            if ip.startswith("127.") or ip.startswith("169.254."):
-                continue
-            if ip not in ips:
+            if _es_ip_lan_valida(ip) and ip not in ips:
                 ips.append(ip)
     except Exception:
         pass
@@ -93,7 +113,7 @@ def obtener_ip_local():
     ips = obtener_todas_ips_locales()
     if not ips:
         return ""
-    # Prefiere privadas tipicas 192.168/10/172.16 antes que otras.
+    # Prefiere privadas típicas 192.168/10/172.16 antes que otras.
     def _prioridad(ip):
         if ip.startswith("192.168."):
             return 0
