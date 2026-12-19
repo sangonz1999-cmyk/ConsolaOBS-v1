@@ -23,6 +23,14 @@ _aviso_miniaudio = {"mostrado": False}
 DURACION_FUNDIDO_LOCAL_SEG = 2.0
 # Si 'deteniendo' lleva más que esto activo, se lo considera atascado.
 _TOPE_DETENIENDO_SEG = 8.0
+# Tiempo de espera del 2.º clic: un clic sobre un sonido que ACABA de arrancar
+# no dispara un fundido (arranque y fundido a la vez = el "mareo"). No frena a
+# un efecto corto que ya terminó: ese se puede repetir tan rápido como se quiera.
+ANTIREBOTE_FUNDIDO_SEG = 0.4
+# Pasada la duración del archivo + este margen, el sonido TERMINÓ aunque OBS no
+# lo haya informado (fuente vaciada, escena no permitida, evento perdido): un clic
+# es "tocar de nuevo", nunca un fundido.
+MARGEN_FIN_POR_RELOJ_SEG = 0.3
 
 # Robo de voz ordenado (pads encimados): una sola sesión a la vez
 # toca la fuente compartida. El candado se toma con timeout y de todos
@@ -40,6 +48,17 @@ def _sesion_vigente(token):
         return E._sesion_reproduccion.get("token") == token
     except Exception:
         return False
+
+
+def _arranque_cancelado(token):
+    """True si el arranque de esta sesión ya no tiene sentido: la superó otro
+    sonido, o el usuario ya pidió pararlo (fundido en marcha). Sin esto un
+    arranque lento seguía mandando archivo/volumen/RESTART a OBS en pleno
+    fundido y las dos cosas se pisaban."""
+    try:
+        return (not _sesion_vigente(token)) or bool(E._sesion_reproduccion.get("deteniendo"))
+    except Exception:
+        return True
 
 
 def _local_sigue_sonando(token):
@@ -337,7 +356,8 @@ def _reproducir_local_miniaudio(ruta, token, ganancia_lineal=1.0):
         _reproduccion_local["ganancia_viva"] = ganancia_viva
         _reproduccion_local.pop("fundido_inicio", None)
         _reproduccion_local.pop("fundido_db", None)
-        if E._sesion_reproduccion.get("token") != token:
+        if E._sesion_reproduccion.get("token") != token \
+                or E._sesion_reproduccion.get("deteniendo"):
             # La sesión se canceló mientras se abría el archivo (clic rapidísimo
             # + fundido inmediato): no se arranca para no dejar un sonido huérfano.
             _reproduccion_local.pop("dispositivo", None)
@@ -737,7 +757,7 @@ def _cargar_y_disparar(indice, accion, token):
         except Exception:
             pudo = False
         try:
-            if not _sesion_vigente(token):
+            if _arranque_cancelado(token):
                 return
             # La fuente tiene que estar en la escena al aire para sonar:
             # se asegura ahí (sólo ahí, sin tocar otras escenas) justo
@@ -748,7 +768,7 @@ def _cargar_y_disparar(indice, accion, token):
                     C.NOMBRE_FUENTE_EFECTOS, "ffmpeg_source", C.AJUSTES_FUENTE_EFECTOS)
             except Exception as e:
                 print(f"No se pudo asegurar la fuente de efectos en escena: {e}")
-            if not _sesion_vigente(token):
+            if _arranque_cancelado(token):
                 return
             # espera (corto y abortable) para no pisarse el volumen a
             # medias, y recién ahí se fija el nivel base del usuario y
@@ -756,7 +776,7 @@ def _cargar_y_disparar(indice, accion, token):
             # dejaba al sonido nuevo sonando bajito o en silencio
             # (segundo sonido mudo).
             _esperar_fade_o_aborto(token)
-            if not _sesion_vigente(token):
+            if _arranque_cancelado(token):
                 return
             try:
                 base = _fade_obs.get("vol_base_db")
@@ -774,7 +794,7 @@ def _cargar_y_disparar(indice, accion, token):
             ruta_obs, fijar_archivo = mod_rutas_obs.ruta_para_enviar(
                 C.NOMBRE_FUENTE_EFECTOS, datos["archivo"])
             if fijar_archivo:
-                if not _sesion_vigente(token):
+                if _arranque_cancelado(token):
                     return
                 try:
                     E.cliente_obs.set_input_settings(
@@ -790,10 +810,10 @@ def _cargar_y_disparar(indice, accion, token):
                 except Exception as e:
                     _falla_envio_obs(indice, token, suena_local, "set_input_settings", e)
                     return
-            if not _sesion_vigente(token):
+            if _arranque_cancelado(token):
                 return
             _asegurar_filtro_nivel(db_total)
-            if not _sesion_vigente(token):
+            if _arranque_cancelado(token):
                 return
             try:
                 E.cliente_obs.trigger_media_input_action(C.NOMBRE_FUENTE_EFECTOS, accion)
@@ -905,6 +925,11 @@ def _fundido_y_detener(indice, token, duracion=2.0, pasos=20):
     _fade_obs["activo"] = True
     try:
         return _fundido_y_detener_cuerpo(indice, token, duracion, pasos, cadena)
+    except Exception as e:
+        # Si el fundido revienta, el pad no puede quedar "deteniendo" (clics
+        # ignorados hasta 8 s) ni prendido: se apaga y el registro dice por qué.
+        print(f"El fundido del pad {indice} falló ({type(e).__name__}: {e}); se apaga el pad.")
+        _en_ui(lambda: avisos.emitir("pad_terminado", indice, token))
     finally:
         _fade_obs["activo"] = False
         _fade_obs["listo"].set()
@@ -1068,6 +1093,36 @@ def detener_y_vaciar_efectos():
     _vaciar_fuente_efectos()
 
 
+def decidir_clic_pad(sesion, indice, ahora):
+    """Qué hace un clic sobre el pad 'indice': "iniciar", "fundido" o "ignorar".
+    Pura (sin hilos ni OBS) para poder probarla. Se decide con HECHOS:
+
+    - pad distinto del activo, o sin sesión          -> iniciar
+    - OBS informó que el sonido terminó              -> iniciar (tocar de nuevo)
+    - ya hay un fundido en marcha                    -> ignorar (si lleva más del
+      tope, quedó colgado: se descarta y se arranca de cero)
+    - según el reloj (duración conocida) ya terminó  -> iniciar. OBS puede no
+      avisar nunca; sin esto el clic bajaba el volumen de un sonido inexistente
+    - el sonido acaba de arrancar (tiempo de espera) -> ignorar
+    - si no                                          -> fundido (2.º clic)"""
+    if sesion.get("indice") != indice:
+        return "iniciar"
+    if sesion.get("ultimo_estado_obs") in C.ESTADOS_MEDIA_DETENIDO:
+        return "iniciar"
+    if sesion.get("deteniendo"):
+        desde = sesion.get("deteniendo_desde")
+        if desde is None or ahora - desde < _TOPE_DETENIENDO_SEG:
+            return "ignorar"
+        return "iniciar"
+    transcurrido = ahora - (sesion.get("inicio") or 0.0)
+    duracion = sesion.get("duracion")
+    if duracion and transcurrido > float(duracion) + MARGEN_FIN_POR_RELOJ_SEG:
+        return "iniciar"
+    if transcurrido < ANTIREBOTE_FUNDIDO_SEG:
+        return "ignorar"
+    return "fundido"
+
+
 def reproducir_sonido(indice):
     try:
         datos = E.config_soundboard.get(str(indice)) or {}
@@ -1078,38 +1133,24 @@ def reproducir_sonido(indice):
         # quedaba activa con la luz prendida para siempre).
         return
     sesion = E._sesion_reproduccion
-    if sesion.get("indice") == indice:
-        # Segundo clic sobre el pad que suena: fundido de 2 segundos.
-        # Pero si lo último que informó OBS es terminal (el sonido ya
-        # terminó y la luz todavía no se apagó, ventana más grande en
-        # remoto por latencia), NO es un fundido: es "tocar de nuevo"
-        # y arranca fresco. Sin esto el clic bajaba el volumen 2 s en
-        # vez de sonar (y no sonaba nada).
-        # Mientras se está apagando se ignoran más clics, hasta que el
-        # sonido termine: si no, el spam de clics re-dispara sesiones y
-        # el audio se buguea. Vale conectado a OBS o no.
-        if sesion.get("ultimo_estado_obs") in C.ESTADOS_MEDIA_DETENIDO:
-            _iniciar_reproduccion(indice)
-            return
-        if sesion.get("deteniendo"):
-            desde = sesion.get("deteniendo_desde")
-            if desde is None or time.time() - desde < _TOPE_DETENIENDO_SEG:
-                return
-            # El fundido quedó colgado (hilo muerto o OBS sin responder):
-            # se descarta ese estado y se arranca de cero.
-            _iniciar_reproduccion(indice)
-            return
-        sesion["deteniendo"] = True
-        sesion["deteniendo_desde"] = time.time()
-        token = sesion["token"]
-        threading.Thread(
-            target=_fundido_y_detener,
-            args=(indice, token),
-            daemon=True
-        ).start()
+    # Ver decidir_clic_pad: mientras se está apagando se ignoran más clics
+    # (si no, el spam re-dispara sesiones y el audio se buguea); un 2.º clic
+    # apenas arrancó el sonido tampoco hace nada; y si el sonido ya terminó
+    # (lo diga OBS o el reloj) el clic arranca de nuevo, nunca baja el volumen.
+    accion = decidir_clic_pad(sesion, indice, time.time())
+    if accion == "ignorar":
         return
-
-    _iniciar_reproduccion(indice)
+    if accion == "iniciar":
+        _iniciar_reproduccion(indice)
+        return
+    sesion["deteniendo"] = True
+    sesion["deteniendo_desde"] = time.time()
+    token = sesion["token"]
+    threading.Thread(
+        target=_fundido_y_detener,
+        args=(indice, token),
+        daemon=True
+    ).start()
 
 
 def detener_sonido(indice):
