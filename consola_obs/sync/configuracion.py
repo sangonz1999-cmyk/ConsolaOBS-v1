@@ -79,6 +79,43 @@ def guardar(datos_nuevos):
     return cfg
 
 
+_cache_clave = {"mtime": None, "clave": ""}
+
+
+def clave_vigente():
+    """La clave que vale AHORA, sin releer ni descifrar el archivo en cada
+    pedido (cache por fecha de sync_config.json; la variable de entorno
+    manda siempre). La usa el servidor local para que un cambio de clave
+    (vincular, VER CLAVE, regenerada) valga al instante, sin reiniciar el
+    programa. Nunca lanza."""
+    try:
+        env = (os.getenv(VAR_ENTORNO_KEY) or "").strip()
+        if env:
+            return env
+        try:
+            mt = os.path.getmtime(ARCHIVO_SYNC_CONFIG)
+        except OSError:
+            mt = None
+        if _cache_clave["clave"] and _cache_clave["mtime"] == mt:
+            return _cache_clave["clave"]
+        clave = obtener_api_key()          # si no había, la genera y guarda
+        try:
+            mt = os.path.getmtime(ARCHIVO_SYNC_CONFIG)
+        except OSError:
+            mt = None
+        _cache_clave["mtime"], _cache_clave["clave"] = mt, clave
+        return clave
+    except Exception:
+        return _cache_clave["clave"] or ""
+
+
+def huella(clave):
+    """Últimos 4 caracteres de la clave, para compararla a simple vista
+    entre las 2 PCs sin mostrarla entera. Pura."""
+    c = str(clave or "").strip()
+    return ("…" + c[-4:]) if len(c) >= 8 else ("(sin clave)" if not c else "…")
+
+
 def obtener_api_key(cfg=None):
     """API key efectiva: entorno -> config -> generar y guardar una
     nueva (se genera una sola vez; la UI la muestra para copiarla a la

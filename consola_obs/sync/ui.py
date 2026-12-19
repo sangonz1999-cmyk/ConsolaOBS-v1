@@ -51,7 +51,10 @@ def iniciar_servidor(log=None):
                  "como administrador una vez y apretá Sincronizar.")
     except Exception:
         pass
-    ok = srv_sync.iniciar_en_hilo(raiz, puerto, key, log=_log)
+    # Se pasa una FUNCIÓN (no la clave): si la clave cambia con el programa
+    # abierto, el servidor la toma al instante. (`key` arriba solo asegura
+    # que exista una guardada.)
+    ok = srv_sync.iniciar_en_hilo(raiz, puerto, cfg_sync.clave_vigente, log=_log)
     # Escucha de discovery/pairing en LAN (hilo aparte): así la otra PC
     # nos encuentra y puede pedir vinculación. No frena nada si falla.
     try:
@@ -671,11 +674,37 @@ def _comprobar_tras_vinculo():
             pass
 
     def _correr():
+        # El panel del OBS verifica el vínculo pidiéndole /ping A ESTA PC con la
+        # clave: si acá no contesta nuestro servidor o no acepta la clave, allá
+        # saldrá "Sin respuesta" aunque acá diga Vinculada. Se prueba lo mismo.
+        aviso, huella = "", ""
+        try:
+            cfg = cfg_sync.cargar()
+            puerto = int(cfg.get("puerto") or cfg_sync.PUERTO_POR_DEFECTO)
+            clave = cfg_sync.clave_vigente()
+            huella = cfg_sync.huella(clave)
+            est, det = motor_sync.autoprueba_servidor_local(puerto, clave)
+            if est == "clave":
+                aviso = (f"⚠ Esta PC no acepta su propia clave en el puerto {puerto} "
+                         "(¿otra copia del programa abierta?): cerrá copias extra y reiniciá")
+            elif est == "sin_servidor":
+                aviso = (f"⚠ El servidor de esta PC no responde en el puerto {puerto} "
+                         "(¿falta fastapi/uvicorn o el puerto está ocupado?): el panel del OBS dirá "
+                         "'sin respuesta'")
+            elif est == "otro":
+                aviso = f"⚠ El servidor de esta PC contestó algo raro ({det})"
+            _log(f"Sync: autoprueba del servidor local (puerto {puerto}, clave {huella}): "
+                 f"{est} {det}".rstrip())
+        except Exception:
+            pass
+        extra = (" · " + aviso) if aviso else ""
+        marca = (" (clave " + huella + ")") if huella else ""
         try:
             plan, ctx = motor_sync.planificar(log=_log)
         except Exception as e:
             _log(f"Sync: no se pudo comprobar archivos tras vincular: {e}")
-            _poner("Vinculada ✓ · no se pudo comprobar archivos (ver registro)", "#ffb84d")
+            _poner("Vinculada ✓" + marca + " · no se pudo comprobar archivos (ver registro)" + extra,
+                   "#ffb84d")
             return
         # La otra PC ya reportó dónde están sus assets (/info): se adopta
         # como Carpeta OBS ahora, sin esperar a un sync completo.
@@ -691,11 +720,11 @@ def _comprobar_tras_vinculo():
         except Exception:
             pass
         if base:
-            _poner("Vinculada ✓ · " + resumen_plan(plan) + " · Carpeta OBS: " + base,
-                   "#2fd693")
+            _poner("Vinculada ✓" + marca + " · " + resumen_plan(plan) + " · Carpeta OBS: " + base
+                   + extra, "#ffb84d" if aviso else "#2fd693")
         else:
-            _poner("Vinculada ✓ · " + resumen_plan(plan) +
-                   " · ⚠ Carpeta OBS sin detectar (ver registro)", "#ffb84d")
+            _poner("Vinculada ✓" + marca + " · " + resumen_plan(plan) +
+                   " · ⚠ Carpeta OBS sin detectar (ver registro)" + extra, "#ffb84d")
 
     try:
         E.etiqueta_sync_estado.config(text="Vinculada ✓ · comprobando archivos…", fg="#2fd693")

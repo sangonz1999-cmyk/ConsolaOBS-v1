@@ -337,6 +337,43 @@ def adoptar_base_de_ctx(ctx, log=None):
     return False
 
 
+def autoprueba_servidor_local(puerto, clave=None, timeout=3.0, pedir=None):
+    """Comprueba que lo que contesta en el puerto de ESTA PC sea nuestro
+    servidor de sync y acepte la clave vigente: es exactamente lo que hace
+    la otra PC cuando verifica el vínculo (GET /ping con X-API-Key).
+    Devuelve (estado, detalle):
+      "ok"           -> contesta y acepta la clave
+      "clave"        -> contesta pero RECHAZA la clave (otro programa/otra copia
+                        con otra clave está en ese puerto, o clave vieja)
+      "sin_servidor" -> nadie contesta (falta fastapi/uvicorn, puerto ocupado
+                        por algo que no habla HTTP, o el servidor no arrancó)
+      "otro"         -> contesta algo raro (status inesperado)
+    `pedir(url, clave, timeout)` -> status HTTP (para tests). Nunca lanza."""
+    try:
+        if clave is None:
+            clave = cfg_sync.clave_vigente()
+        url = "http://127.0.0.1:%d/ping" % int(puerto)
+
+        def _real(u, k, t):
+            req = urllib.request.Request(u, headers={"X-API-Key": k or ""}, method="GET")
+            try:
+                with urllib.request.urlopen(req, timeout=t) as resp:
+                    return resp.status
+            except urllib.error.HTTPError as e:
+                return e.code
+        try:
+            status = (pedir or _real)(url, clave, timeout)
+        except Exception as e:
+            return "sin_servidor", str(e)
+        if status == 200:
+            return "ok", ""
+        if status in (401, 403):
+            return "clave", "HTTP %d" % status
+        return "otro", "HTTP %s" % status
+    except Exception as e:
+        return "sin_servidor", str(e)
+
+
 ESPERAS_ARRANQUE_SEG = (3, 8, 20, 40, 60)
 
 

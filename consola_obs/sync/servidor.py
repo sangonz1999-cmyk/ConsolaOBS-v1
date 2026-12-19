@@ -14,8 +14,10 @@ raíz (.. o ruta absoluta). Se corre en hilo daemon al iniciar el
 programa (ver iniciar_en_hilo).
 """
 import hashlib
+import hmac
 import os
 import threading
+import time
 
 CHUNK = 1024 * 1024
 
@@ -91,17 +93,51 @@ def listar_archivos(raiz, omitidos=None):
     return items
 
 
-def crear_app(raiz, api_key):
+def _huella(clave):
+    c = str(clave or "")
+    return ("…" + c[-4:]) if len(c) >= 8 else "(corta)"
+
+
+def crear_app(raiz, api_key, log=None):
     """Arma la app FastAPI. Import diferido: si FastAPI no está
-    instalado, lanza ImportError (el llamador lo maneja)."""
+    instalado, lanza ImportError (el llamador lo maneja).
+
+    `api_key` puede ser un texto fijo o una función sin argumentos que
+    devuelve la clave VIGENTE: con función, un cambio de clave (vincular,
+    VER CLAVE) vale al instante. Con texto fijo, la clave queda congelada
+    desde que arrancó el servidor (causa del cartel 'La clave no coincide'
+    en el panel del OBS aunque la Consola dijera 'Vinculada')."""
     from fastapi import FastAPI, Header, HTTPException, Request
     from fastapi.responses import FileResponse, JSONResponse
 
     app = FastAPI(title="ConsolaOBS Sync")
 
+    ultimo_aviso = {"t": 0.0}
+
+    def _clave():
+        try:
+            return str(api_key() if callable(api_key) else api_key or "")
+        except Exception:
+            return ""
+
     def _autorizar(key):
-        if not api_key or (key or "") != api_key:
-            raise HTTPException(status_code=401, detail="API key inválida")
+        vigente = _clave()
+        recibida = key or ""
+        if vigente and hmac.compare_digest(recibida.encode("utf-8"),
+                                           vigente.encode("utf-8")):
+            return
+        # El motivo queda en el registro (máx. 1 aviso cada 10 s): sin esto
+        # un desajuste de claves es invisible desde esta PC.
+        try:
+            ahora = time.time()
+            if log and ahora - ultimo_aviso["t"] > 10.0:
+                ultimo_aviso["t"] = ahora
+                log("Sync: pedido RECHAZADO por clave: llegó %s y la de esta PC es %s. "
+                    "Si no coinciden, volvé a 🔗 VINCULAR."
+                    % (_huella(recibida) if recibida else "(vacía)", _huella(vigente)))
+        except Exception:
+            pass
+        raise HTTPException(status_code=401, detail="API key inválida")
 
     @app.get("/ping")
     def ping(x_api_key: str = Header(default="", alias="X-API-Key")):
@@ -210,7 +246,7 @@ def iniciar_en_hilo(raiz, puerto, api_key, log=None):
     def _correr():
         try:
             import uvicorn
-            app = crear_app(raiz, api_key)
+            app = crear_app(raiz, api_key, log=_log)
             _estado["en_marcha"] = True
             _estado["puerto"] = puerto
             _log(f"Sync: servidor escuchando en puerto {puerto}.")
