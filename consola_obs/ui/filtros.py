@@ -323,7 +323,7 @@ OBS_TEXTO_TENUE = "#9aa3bd"
 OBS_PISTA = "#3b4056"
 OBS_AZUL = "#4a6fe3"
 OBS_CAJA = "#2f3347"
-ANCHO_ETIQUETA_AJUSTE = 180
+ANCHO_ETIQUETA_AJUSTE = 165
 
 
 def _escala():
@@ -549,7 +549,7 @@ class _CajaNumerica(tk.Frame):
             self, textvariable=self.var, width=8, bg=OBS_CAJA, fg=OBS_TEXTO,
             insertbackground=OBS_TEXTO, relief="flat", bd=0, highlightthickness=0,
             font=_f(10), justify="left")
-        self.entrada.pack(side="left", padx=(_px(10), _px(4)), pady=_px(5))
+        self.entrada.pack(side="left", padx=(_px(10), _px(4)), pady=_px(3))
         flechas = tk.Frame(self, bg=OBS_CAJA)
         flechas.pack(side="right", fill="y", padx=(0, _px(3)))
         self._flechas = []
@@ -737,8 +737,8 @@ def abrir_filtros(nombre):
     ventana = tk.Toplevel(E.ventana)
     ventana.title(f"Filtros para '{nombre}'")
     ventana.configure(bg=OBS_BG)
-    ventana.geometry(f"{_px(900)}x{_px(500)}")
-    ventana.minsize(_px(780), _px(420))
+    ventana.geometry(f"{_px(780)}x{_px(410)}")
+    ventana.minsize(_px(700), _px(370))
     try:
         ventana.transient(E.ventana)
     except Exception:
@@ -764,7 +764,7 @@ def abrir_filtros(nombre):
     margen = _px(18)
     raiz = tk.Frame(ventana, bg=OBS_BG)
     raiz.pack(fill="both", expand=True, padx=margen, pady=(_px(14), margen))
-    raiz.grid_columnconfigure(0, minsize=_px(262))
+    raiz.grid_columnconfigure(0, minsize=_px(210))
     raiz.grid_columnconfigure(1, weight=1)
     raiz.grid_rowconfigure(1, weight=1)
 
@@ -791,7 +791,7 @@ def abrir_filtros(nombre):
     pie.grid(row=2, column=1, sticky="ew", padx=(margen, 0), pady=(_px(10), 0))
     pie.pack_propagate(False)
 
-    canvas_lista = tk.Canvas(marco_lista, bg=OBS_PANEL, highlightthickness=0)
+    canvas_lista = tk.Canvas(marco_lista, bg=OBS_PANEL, highlightthickness=0, width=1, height=1)
     interior_lista = tk.Frame(canvas_lista, bg=OBS_PANEL)
     interior_lista.bind("<Configure>", lambda e: canvas_lista.configure(scrollregion=canvas_lista.bbox("all")))
     win_lista = canvas_lista.create_window((0, 0), window=interior_lista, anchor="nw")
@@ -917,14 +917,14 @@ def abrir_filtros(nombre):
             img = _icono("visible.svg" if habilitado else "invisible.svg", _px(16),
                          OBS_TEXTO if habilitado else OBS_TEXTO_TENUE)
             if img is not None:
-                ojo = tk.Label(fila, image=img, bg=fondo, cursor="hand2", padx=_px(9), pady=_px(5))
+                ojo = tk.Label(fila, image=img, bg=fondo, cursor="hand2", padx=0, pady=_px(2))
                 ojo._img = img
             else:
                 ojo = tk.Label(fila, text=("O" if habilitado else "-"), bg=fondo, fg=OBS_TEXTO,
-                               cursor="hand2", padx=_px(9), pady=_px(5))
-            ojo.pack(side="left")
+                               cursor="hand2", padx=0, pady=_px(2))
+            ojo.pack(side="left", padx=(_px(14), _px(6)))
             lbl = tk.Label(fila, text=nf, bg=fondo, fg=(OBS_TEXTO if habilitado else OBS_TEXTO_TENUE),
-                           font=_f(10), anchor="w", padx=_px(4), pady=_px(5))
+                           font=_f(10), anchor="w", padx=_px(2), pady=_px(3))
             lbl.pack(side="left", fill="x", expand=True)
             for w in (fila, lbl):
                 w.bind("<Button-1>", lambda e, n=nf: _seleccionar(n))
@@ -1017,7 +1017,7 @@ def _construir_editor_ajustes_en_frame(contenedor, nombre_fuente, nombre_filtro,
     marco_scroll = tk.Frame(editor, bg=OBS_BG)
     marco_scroll.pack(fill="both", expand=True)
 
-    canvas_ajustes = tk.Canvas(marco_scroll, bg=OBS_BG, highlightthickness=0)
+    canvas_ajustes = tk.Canvas(marco_scroll, bg=OBS_BG, highlightthickness=0, width=1, height=1)
     marco_campos = tk.Frame(canvas_ajustes, bg=OBS_BG)
     marco_campos.bind(
         "<Configure>", lambda e: canvas_ajustes.configure(scrollregion=canvas_ajustes.bbox("all"))
@@ -1072,7 +1072,7 @@ def _construir_editor_ajustes_en_frame(contenedor, nombre_fuente, nombre_filtro,
 
     def _fila_base(clave, etiqueta_texto):
         fila = tk.Frame(marco_campos, bg=OBS_BG)
-        fila.pack(fill="x", pady=(0, _px(12)))
+        fila.pack(fill="x", pady=(0, _px(8)))
         fila.grid_columnconfigure(0, minsize=_px(ANCHO_ETIQUETA_AJUSTE))
         fila.grid_columnconfigure(1, weight=1)
         filas_por_clave[clave] = fila

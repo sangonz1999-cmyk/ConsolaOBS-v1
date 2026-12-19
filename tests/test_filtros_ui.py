@@ -329,3 +329,19 @@ def test_menu_compacto_poco_interlineado_y_sin_hueco_de_icono(entorno):
     assert all(int(f.cget("pady")) == 5 for f in filas)
     assert normal.popup.winfo_reqheight() > alto_compacto
     menu_moderno.cerrar()
+
+
+def test_ventana_compacta_lista_angosta_y_ojo_corrido(entorno):
+    raiz, _obs = entorno
+    ventana = _abrir(raiz)
+    raiz.update()
+    assert ventana.winfo_width() <= filtros._px(800)      # antes ~900: más foco en los controles
+    assert ventana.winfo_height() <= filtros._px(430)
+    ojos = _buscar(ventana, lambda w: isinstance(w, tk.Label) and hasattr(w, "_img"))
+    fila = ojos[0].master
+    lista = fila.master.master                              # canvas -> marco de la lista
+    assert lista.winfo_width() <= filtros._px(230)         # la lista ya no ocupa media ventana
+    assert fila.winfo_height() <= filtros._px(28)          # fila baja (antes ~44 px)
+    assert ojos[0].winfo_x() >= filtros._px(12)            # el ojo con aire a la izquierda
+    sliders = _buscar(ventana, lambda w: isinstance(w, filtros._SliderOBS))
+    assert sliders[0].winfo_width() >= filtros._px(180)    # y los sliders con lugar
