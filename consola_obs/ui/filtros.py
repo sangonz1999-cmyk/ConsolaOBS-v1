@@ -54,6 +54,98 @@ def _filtros_de_sonido_disponibles(tipos_que_ofrece_obs):
     return opciones
 
 
+
+
+def _icono_svg(nombre, lado=16, color="#d7deea"):
+    """Carga un SVG desde assets/iconos y lo tiñe a un color sólido."""
+    try:
+        from consola_obs.ui import dibujo as mod_ui_dibujo
+        from consola_obs import rutas as R
+        from consola_obs.compat import HAY_PILLOW, Image, ImageTk
+        import os
+        import pymupdf
+        if not HAY_PILLOW:
+            return mod_ui_dibujo._imagen_svg_menu(nombre, lado)
+        ruta = os.path.join(R.CARPETA_ICONOS, nombre)
+        if not os.path.isfile(ruta):
+            return mod_ui_dibujo._imagen_svg_menu(nombre, lado)
+        doc = pymupdf.open(ruta)
+        page = doc[0]
+        zoom = 256 / max(page.rect.width, page.rect.height)
+        pix = page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), alpha=True)
+        img = Image.frombytes("RGBA", (pix.width, pix.height), pix.samples)
+        try:
+            doc.close()
+        except Exception:
+            pass
+        try:
+            caja = img.getbbox()
+        except Exception:
+            caja = None
+        if caja:
+            aire = max(4, int(256 * 0.04))
+            x0 = max(0, caja[0] - aire); y0 = max(0, caja[1] - aire)
+            x1 = min(img.width, caja[2] + aire); y1 = min(img.height, caja[3] + aire)
+            if x1 > x0 and y1 > y0:
+                img = img.crop((x0, y0, x1, y1))
+        costado = max(img.width, img.height) or 1
+        lienzo = Image.new("RGBA", (costado, costado), (0, 0, 0, 0))
+        lienzo.alpha_composite(img, ((costado - img.width) // 2, (costado - img.height) // 2))
+        c = color.lstrip('#')
+        r, g, b = tuple(int(c[i:i+2], 16) for i in (0, 2, 4))
+        lienzo.putdata([(r, g, b, a) for (_r, _g, _b, a) in lienzo.getdata()])
+        return ImageTk.PhotoImage(lienzo.resize((lado, lado), Image.LANCZOS))
+    except Exception:
+        try:
+            from consola_obs.ui import dibujo as mod_ui_dibujo
+            return mod_ui_dibujo._imagen_svg_menu(nombre, lado)
+        except Exception:
+            return None
+def _valor_obs_o_defecto(ajustes, clave, defecto):
+    """El valor que trajo OBS para esa clave si está presente (incluso
+    si es 0, False o ""), o si no, el valor por defecto del esquema."""
+    if clave in ajustes and ajustes[clave] is not None:
+        return ajustes[clave]
+    return defecto
+
+
+def _valores_equivalentes(a, b):
+    """Compara dos valores de ajuste tolerando el redondeo de punto
+    flotante que puede introducir el viaje de ida y vuelta por JSON,
+    para no hacer "temblar" una barra por una diferencia de milésimas
+    que en realidad no cambió nada."""
+    if isinstance(a, (int, float)) and isinstance(b, (int, float)) and not isinstance(a, bool) and not isinstance(b, bool):
+        return abs(float(a) - float(b)) < 1e-4
+    return a == b
+
+
+def _construir_opciones_sidechain():
+    """Fuentes que se pueden elegir como "Fuente de atenuación/
+    reducción" (sidechain) de un compresor: las mismas fuentes de
+    audio que ya están en la consola, más "Ninguno" primero -tal como
+    hace el desplegable equivalente dentro de OBS."""
+    opciones = [("Ninguno", "none")]
+    for nombre_fuente_disp in sorted(E.fuentes.keys()):
+        opciones.append((nombre_fuente_disp, nombre_fuente_disp))
+    return opciones
+
+
+def _rango_para_campo(clave, valor):
+    """Adivina un rango razonable (mínimo, máximo) para la barra
+    deslizante de un campo de ajuste de filtro, según su nombre."""
+    clave_baja = clave.lower()
+    for patron, rango in E.RANGOS_CAMPOS_FILTRO:
+        if patron in clave_baja:
+            return rango
+    if isinstance(valor, float) and 0 <= valor <= 1:
+        return (0.0, 1.0)
+    if isinstance(valor, bool):
+        return (0, 1)
+    amplitud = max(10, abs(valor) * 2)
+    minimo = -amplitud if valor < 0 else 0
+    return (minimo, amplitud)
+
+
 def _abrir_selector_nuevo_filtro(nombre_fuente, al_crear=None):
     """Ventana simple para elegir QUÉ filtro agregar, sólo con los
     filtros de audio que le sirven a un sonidista (ver
@@ -481,48 +573,25 @@ def abrir_filtros(nombre):
 
     refrescar()
 
-def _abrir_editor_ajustes_filtro(nombre_fuente, nombre_filtro):
-    """Editor de los ajustes de un filtro con controles simples: una
-    barra deslizante para cada valor numérico (en vez del típico cuadro
-    de texto/código con el número de dB), una tilde para cada valor de
-    sí/no, un desplegable para las fuentes (por ej. el sidechain del
-    compresor), y un campo de texto para el resto.
-
-    Para el Limitador, el Compresor, la Ganancia y el Ecualizador de 3
-    bandas (ver ESQUEMA_FILTROS_CONOCIDOS) se dibuja siempre el juego
-    COMPLETO de controles que trae OBS, con las mismas claves, rangos y
-    valores por defecto que usa OBS -así el filtro recién agregado ya
-    aparece con todos sus controles funcionando, no sólo "Ganancia".
-    Para cualquier otro filtro se sigue armando un control genérico por
-    cada ajuste que haya devuelto OBS, como antes.
-
-    Los cambios en los controles se mandan a OBS al instante, igual que
-    el fader de volumen principal. Mientras el editor esté abierto,
-    también se sondea a OBS varias veces por segundo para traer de
-    vuelta cualquier cambio hecho desde DENTRO de OBS (por ejemplo, si
-    alguien mueve el mismo Umbral desde la ventana de filtros de OBS),
-    de forma que los cambios viajen en los dos sentidos en tiempo real
-    -salvo en el control que el usuario tiene agarrado en ese instante,
-    para no pelearle el slider mientras lo está arrastrando."""
+def _construir_editor_ajustes_en_frame(contenedor, nombre_fuente, nombre_filtro, ventana_padre, estado):
+    """Editor de ajustes embebido en el panel derecho de la ventana unificada."""
     if not E.conectado:
+        tk.Label(contenedor, text="Sin conexión a OBS.", bg="#2a2a2a", fg="#ff8a95").pack(anchor="w", pady=10)
         return
     try:
         info = E.cliente_obs.get_source_filter(nombre_fuente, nombre_filtro)
         ajustes = mod_obs_eventos._valor(info, "filter_settings", "filterSettings") or {}
         tipo_filtro = mod_obs_eventos._valor(info, "filter_kind", "filterKind")
     except Exception as e:
-        messagebox.showerror("Error", f"No se pudieron leer los ajustes del filtro.\n\n{e}")
+        tk.Label(contenedor, text=f"No se pudieron leer los ajustes del filtro.\n\n{e}",
+                 bg="#2a2a2a", fg="#ff8a95", wraplength=420, justify="left").pack(anchor="w", pady=10)
         return
 
-    editor = tk.Toplevel(E.ventana)
-    editor.title(f"Ajustes — {nombre_filtro}")
-    editor.configure(bg="#2a2a2a")
-    editor.geometry("400x560")
-
+    editor = contenedor
     tk.Label(
-        editor, text=f"{nombre_fuente} · {nombre_filtro}",
-        bg="#2a2a2a", fg="white", font=(E.FUENTE_UI, 11, "bold")
-    ).pack(anchor="w", padx=12, pady=(12, 8))
+        editor, text=f"{tipo_filtro}", bg="#2a2a2a", fg="#8e9ab3",
+        font=(E.FUENTE_UI, 8), wraplength=420, justify="left"
+    ).pack(anchor="w", padx=2, pady=(0, 6))
 
     marco_scroll = tk.Frame(editor, bg="#2a2a2a")
     marco_scroll.pack(fill="both", expand=True, padx=12)
@@ -572,9 +641,6 @@ def _abrir_editor_ajustes_filtro(nombre_fuente, nombre_filtro):
     _actualizar_visibilidad_condicional = lambda: None
 
     trabajo_sondeo = {"id": None}
-    # exponer para limpieza externa
-    estado["sondeo_id"] = None
-    _orig_set = None
 
     def aplicar(*_ignorar):
         nuevos_ajustes = dict(claves_avanzadas)
@@ -891,37 +957,39 @@ def _abrir_editor_ajustes_filtro(nombre_fuente, nombre_filtro):
     def _cerrar_editor():
         if trabajo_sondeo["id"] is not None:
             try:
-                ventana_padre.after_cancel(trabajo_sondeo["id"])
+                editor.after_cancel(trabajo_sondeo["id"])
             except Exception:
                 pass
             trabajo_sondeo["id"] = None
-        if estado.get("sondeo_id") is not None:
-            estado["sondeo_id"] = None
+        editor.destroy()
 
-    # limpiar sondeo cuando se destruye el panel embebido
-    contenedor._cancelar_sondeo = _cerrar_editor
-    contenedor.bind("<Destroy>", lambda e: _cerrar_editor() if e.widget == contenedor else None)
+    editor.protocol("WM_DELETE_WINDOW", _cerrar_editor)
     trabajo_sondeo["id"] = ventana_padre.after(500, _sondear_cambios_externos)
-    estado["sondeo_id"] = trabajo_sondeo["id"]
 
 
 def _abrir_editor_ajustes_filtro(nombre_fuente, nombre_filtro):
-    """Compat: abre ventana simple delegando al editor embebido."""
-    # fallback simple: abrir ventana propia con el editor embebido
+    """Compat: abre ventana propia con el editor de ajustes (fallback)."""
     if not E.conectado:
         return
     win = tk.Toplevel(E.ventana)
     win.title(f"Ajustes - {nombre_filtro}")
     win.configure(bg="#2a2a2a")
     win.geometry("460x560")
-    estado = {"sondeo_id": None}
+    estado_local = {"sondeo_id": None}
     frame = tk.Frame(win, bg="#2a2a2a")
     frame.pack(fill="both", expand=True, padx=10, pady=10)
-    _construir_editor_ajustes_en_frame(frame, nombre_fuente, nombre_filtro, win, estado)
+    _construir_editor_ajustes_en_frame(frame, nombre_fuente, nombre_filtro, win, estado_local)
+
     def _cerrar():
-        sid = estado.get("sondeo_id")
+        sid = estado_local.get("sondeo_id")
         if sid:
-            try: win.after_cancel(sid)
-            except Exception: pass
-        win.destroy()
+            try:
+                win.after_cancel(sid)
+            except Exception:
+                pass
+        try:
+            win.destroy()
+        except Exception:
+            pass
+
     win.protocol("WM_DELETE_WINDOW", _cerrar)

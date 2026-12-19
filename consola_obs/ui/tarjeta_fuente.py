@@ -2726,6 +2726,7 @@ def _renombrar_fuente_localmente(nombre_viejo, nombre_nuevo):
     try:
         if getattr(E, "fuente_seleccionada", None) == nombre_viejo:
             E.fuente_seleccionada = nombre_nuevo
+            _actualizar_indicador_seleccion()
     except Exception:
         pass
 
@@ -3703,6 +3704,7 @@ def _limpiar_referencias_fuente_borrada(nombre):
     try:
         if getattr(E, "fuente_seleccionada", None) == nombre:
             E.fuente_seleccionada = None
+            _actualizar_indicador_seleccion()
     except Exception:
         pass
     cambios_interfaz = {}
