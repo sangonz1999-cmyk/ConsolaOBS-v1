@@ -661,10 +661,10 @@ def construir_cuerpo():
     # Barras de título con degradado, filo de luz y línea de acento
     # (ui/pintura.BarraTitulo): el texto es del propio canvas.
     barra_titulo_fuentes = mod_ui_pintura.BarraTitulo(
-        E.marco_fuentes, "FUENTES DE AUDIO", icono="☰",
+        E.marco_fuentes, "FUENTES DE AUDIO", icono="≡",
         al_icono=mod_ui_tarjeta._abrir_menu_orden_fuentes)
     barra_titulo_fuentes.pack(fill="x")
-    # Arrastrar el título mueve el panel; arrastrar desde el ☰ abre el menú
+    # Arrastrar el título mueve el panel; arrastrar desde el icono abre el menú
     # de orden (no mueve nada).
     barra_titulo_fuentes.bind(
         "<ButtonPress-1>",
@@ -672,6 +672,28 @@ def construir_cuerpo():
     barra_titulo_fuentes.bind(
         "<ButtonRelease-1>", lambda e: _soltar_panel("fuentes", e), "+")
     E.titulo_fuentes = barra_titulo_fuentes.titulo
+
+    # Botones fijos de acción sobre la fuente seleccionada (estilo OBS:
+    # siempre en la misma posición, sin depender del clic derecho).
+    barra_acciones_fuentes = tk.Frame(E.marco_fuentes, bg=E.color_fondo_panel())
+    barra_acciones_fuentes.pack(fill="x", padx=8, pady=(6, 0))
+    def _btn_accion(texto, comando):
+        return tk.Button(
+            barra_acciones_fuentes, text=texto, command=comando,
+            bg="#1b2230", fg="#d7deea", activebackground="#2a3448",
+            activeforeground="white", relief="flat", bd=0, padx=10, pady=4,
+            font=(E.FUENTE_UI, 9), cursor="hand2"
+        )
+    E.boton_propiedades_fuente = _btn_accion("Propiedades", mod_ui_tarjeta.abrir_propiedades_seleccionada)
+    E.boton_propiedades_fuente.pack(side="left", padx=(0, 6))
+    E.boton_filtros_fuente = _btn_accion("Filtros", mod_ui_tarjeta.abrir_filtros_seleccionada)
+    E.boton_filtros_fuente.pack(side="left")
+
+    E.etiqueta_fuente_seleccionada = tk.Label(
+        barra_acciones_fuentes, text="Ninguna fuente seleccionada",
+        bg=E.color_fondo_panel(), fg="#7f8aa3", font=(E.FUENTE_UI, 9), anchor="w"
+    )
+    E.etiqueta_fuente_seleccionada.pack(side="left", padx=(10, 0), fill="x", expand=True)
 
     E.marco_canvas = tk.Frame(E.marco_fuentes, bg=E.color_fondo_panel())
     E.marco_canvas.pack(fill="both", expand=True)

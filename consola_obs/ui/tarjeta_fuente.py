@@ -1618,13 +1618,15 @@ def crear_fader_fuente(nombre, vol_db, muted, tipo_monitor, nombre_visible=None)
         cv.tag_lower("degradado_cabecera")
 
     cabecera_canal.bind("<Configure>", _redibujar_gradiente_cabecera_fuente)
-    # Doble clic sobre el título = renombrar. Clic derecho en cualquier
-    # parte de la tarjeta = menú con el resto de las acciones (color de
-    # etiqueta, filtros, marcar como principal, renombrar), que antes
-    # eran botones sueltos siempre a la vista. Clic izquierdo sostenido
-    # y arrastrado sobre la cabecera = mover la tarjeta de lugar.
-    cabecera_canal.bind("<Double-Button-1>", lambda e: _iniciar_renombrar_fuente(nombre))
-    cabecera_canal.bind("<ButtonPress-1>", lambda e: _iniciar_arrastre_fuente(nombre, e))
+    # Clic izquierdo: selecciona la fuente (indicador visual) y permite
+    # arrastrar la tarjeta. Doble clic: abre Propiedades (estilo OBS).
+    # Clic derecho: menú contextual.
+    def _press_fuente(e, n=nombre):
+        seleccionar_fuente(n)
+        _iniciar_arrastre_fuente(n, e)
+
+    cabecera_canal.bind("<Double-Button-1>", lambda e, n=nombre: (seleccionar_fuente(n), mod_audio_propiedades.abrir_propiedades(n)))
+    cabecera_canal.bind("<ButtonPress-1>", _press_fuente)
     cabecera_canal.bind("<B1-Motion>", lambda e: _mover_arrastre_fuente(nombre, e))
     cabecera_canal.bind("<ButtonRelease-1>", lambda e: _soltar_arrastre_fuente(nombre, e))
     cabecera_canal.bind("<Button-3>", lambda e: _abrir_menu_contextual_fuente(nombre, e))
@@ -2013,16 +2015,25 @@ def _actualizar_estado_gris(nombre):
         # Borde fino: azul en las principales, un gris más claro en las
         # que están en la escena al aire y casi invisible en el resto
         # (antes: marco negro de 2 px y blanco de 2 px).
+        seleccionada = (getattr(E, "fuente_seleccionada", None) == nombre)
         if es_principal:
             borde, grosor = C.MOD_ACENTO, 2
+        elif seleccionada:
+            borde, grosor = E.color_acento_claro(), 2
         elif atenuado:
             borde, grosor = "#1f252e", 1
         else:
             borde, grosor = "#4a566c", 1
     else:
-        borde = (C.COLOR_BORDE_PRINCIPAL if es_principal
-                 else ("#ffffff" if en_orden else "#0e1219"))
-        grosor = 3 if es_principal else 2
+        seleccionada = (getattr(E, "fuente_seleccionada", None) == nombre)
+        if es_principal:
+            borde, grosor = C.COLOR_BORDE_PRINCIPAL, 3
+        elif seleccionada:
+            borde, grosor = E.color_acento(), 2
+        elif en_orden:
+            borde, grosor = "#ffffff", 2
+        else:
+            borde, grosor = "#0e1219", 2
     widgets["contenedor"].config(
         bg=color_cuerpo, highlightbackground=borde, highlightthickness=grosor)
     widgets["db"].config(bg=color_cuerpo)
@@ -2167,43 +2178,94 @@ def _abrir_menu_contextual_panel_fuentes(event):
     menu_moderno.abrir(event, _construir)
 
 
+def _actualizar_indicador_seleccion():
+    etiqueta = getattr(E, "etiqueta_fuente_seleccionada", None)
+    if etiqueta is None:
+        return
+    nombre = getattr(E, "fuente_seleccionada", None)
+    try:
+        if nombre and nombre in E.fuentes:
+            visible = E.fuentes[nombre].get("nombre_visible", nombre)
+            etiqueta.config(text=f"Seleccionada: {visible}", fg="#d7deea")
+        else:
+            etiqueta.config(text="Ninguna fuente seleccionada", fg="#7f8aa3")
+    except Exception:
+        pass
+
+
+def seleccionar_fuente(nombre):
+    """Marca una fuente como seleccionada en la UI (para los botones
+    fijos Propiedades/Filtros). No cambia nada en OBS."""
+    if nombre is not None and nombre not in E.fuentes:
+        return
+    anterior = getattr(E, "fuente_seleccionada", None)
+    E.fuente_seleccionada = nombre
+    for n in (anterior, nombre):
+        if n and n in E.fuentes:
+            try:
+                _actualizar_estado_gris(n)
+            except Exception:
+                pass
+    _actualizar_indicador_seleccion()
+
+
+def obtener_fuente_seleccionada():
+    nombre = getattr(E, "fuente_seleccionada", None)
+    if nombre and nombre in E.fuentes:
+        return nombre
+    return None
+
+
+def abrir_propiedades_seleccionada():
+    nombre = obtener_fuente_seleccionada()
+    if not nombre:
+        messagebox.showinfo("Sin selección", "Seleccioná una fuente primero.")
+        return
+    mod_audio_propiedades.abrir_propiedades(nombre)
+
+
+def abrir_filtros_seleccionada():
+    nombre = obtener_fuente_seleccionada()
+    if not nombre:
+        messagebox.showinfo("Sin selección", "Seleccioná una fuente primero.")
+        return
+    mod_audio_filtros.abrir_filtros(nombre)
+
+
 def _abrir_menu_contextual_fuente(nombre, event):
-    """Menú de clic derecho de una tarjeta de fuente: agrupa acá todo lo
-    que antes eran botones sueltos siempre visibles en la tarjeta
-    (etiqueta de color, filtros, marcar como principal, renombrar), para
-    que la tarjeta se vea limpia y esas acciones aparezcan sólo cuando
-    se las pide. Es el MISMO menú que usan los pads (ver menu_moderno)."""
+    """Menú de clic derecho de una tarjeta de fuente (estilo OBS, sin emojis)."""
     if nombre not in E.fuentes:
         return
+    seleccionar_fuente(nombre)
     es_principal = nombre in E.fuentes_principales
 
     def _construir(m):
-        m.item("menu/menu_renombrar.svg", "Renombrar…", "✏  Renombrar…",
+        m.item("menu/menu_renombrar.svg", "Renombrar", "Renombrar",
                lambda: _iniciar_renombrar_fuente(nombre))
         m.item("menu/menu_favorito_on.svg" if es_principal else "menu/menu_favorito_off.svg",
                "Quitar de principales" if es_principal else "Marcar como principal",
-               "☆  Quitar de principales" if es_principal else "★  Marcar como principal",
+               "Quitar de principales" if es_principal else "Marcar como principal",
                lambda: _alternar_principal(nombre))
         if _es_oculta(nombre):
-            m.item("menu/menu_mostrar.svg", "Mostrar fuente", "👁  Mostrar fuente",
+            m.item("menu/menu_mostrar.svg", "Mostrar fuente", "Mostrar fuente",
                    lambda: mostrar_fuente(nombre))
         else:
-            m.item("menu/menu_ocultar.svg", "Ocultar fuente", "👁  Ocultar fuente",
+            m.item("menu/menu_ocultar.svg", "Ocultar fuente", "Ocultar fuente",
                    lambda: ocultar_fuente(nombre))
-        m.item("menu/menu_filtros.svg", "Filtros…", "🎚  Filtros…",
+        m.item("menu/menu_filtros.svg", "Filtros", "Filtros",
                lambda: mod_audio_filtros.abrir_filtros(nombre))
-        m.item("menu/menu_propiedades.svg", "Propiedades…", "⚙  Propiedades…",
+        m.item("menu/menu_propiedades.svg", "Propiedades", "Propiedades",
                lambda: mod_audio_propiedades.abrir_propiedades(nombre))
         m.separador()
         m.flyout_colores("menu/menu_etiqueta.svg", "Color de etiqueta",
-                         "🏷  Color de etiqueta", E.PALETA_ETIQUETAS,
+                         "Color de etiqueta", E.PALETA_ETIQUETAS,
                          E.colores_fuentes.get(nombre),
                          lambda color: _asignar_color_fuente(nombre, color))
         m.separador()
-        m.item("menu/menu_eliminar.svg", "Quitar de todas las escenas…",
-               "Quitar de todas las escenas…",
+        m.item("menu/menu_eliminar.svg", "Quitar de todas las escenas",
+               "Quitar de todas las escenas",
                lambda: _quitar_fuente_de_escenas(nombre))
-        m.item("menu/menu_eliminar.svg", "Eliminar fuente…", "🗑  Eliminar fuente…",
+        m.item("menu/menu_eliminar.svg", "Eliminar fuente", "Eliminar fuente",
                lambda: _eliminar_fuente(nombre))
 
     menu_moderno.abrir(event, _construir)
@@ -2660,6 +2722,12 @@ def _renombrar_fuente_localmente(nombre_viejo, nombre_nuevo):
     if nombre_viejo in E.escena_actual_nombres:
         E.escena_actual_nombres.discard(nombre_viejo)
         E.escena_actual_nombres.add(nombre_nuevo)
+
+    try:
+        if getattr(E, "fuente_seleccionada", None) == nombre_viejo:
+            E.fuente_seleccionada = nombre_nuevo
+    except Exception:
+        pass
 
     crear_fader_fuente(nombre_nuevo, vol_db, muted, tipo_monitor, nombre_visible=nombre_nuevo)
     _al_redimensionar_fuentes()
@@ -3632,6 +3700,11 @@ def _limpiar_referencias_fuente_borrada(nombre):
     quedaba editando una fuente que ya no existe). Se limpia todo acá,
     en un único lugar, para que valga tanto si el borrado se hizo desde
     la consola como desde OBS."""
+    try:
+        if getattr(E, "fuente_seleccionada", None) == nombre:
+            E.fuente_seleccionada = None
+    except Exception:
+        pass
     cambios_interfaz = {}
     if nombre in E.fuentes_principales:
         E.fuentes_principales.discard(nombre)

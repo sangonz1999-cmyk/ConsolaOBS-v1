@@ -214,16 +214,15 @@ def _abrir_selector_nuevo_filtro(nombre_fuente, al_crear=None):
     entrada_nombre_filtro.bind("<Return>", lambda e: _confirmar())
 
 
+
 def abrir_filtros(nombre):
+    """Ventana unificada de filtros estilo OBS.
+    Izquierda: lista de filtros (visibilidad, agregar/quitar, orden).
+    Derecha: ajustes del filtro seleccionado."""
     if not E.conectado:
         messagebox.showwarning("Sin conexión", "Conectate a OBS para ver los filtros.")
         return
 
-    # Si ya había una ventana de "Filtros" abierta (de esta fuente o de
-    # otra), se cierra antes de abrir la nueva -sin esto, cada vez que
-    # se apretaba "Filtros" se apilaba una ventana más arriba de la
-    # anterior, hasta llenar la pantalla de ventanas superpuestas-. Sólo
-    # puede haber una a la vez.
     ventana_previa = E._dialogo_filtros_abierto.get("ventana")
     if ventana_previa is not None:
         try:
@@ -234,172 +233,253 @@ def abrir_filtros(nombre):
         E._dialogo_filtros_abierto["refrescar"] = None
         E._dialogo_filtros_abierto["ventana"] = None
 
-    ventana_filtros = tk.Toplevel(E.ventana)
-    ventana_filtros.title(f"Filtros — {nombre}")
-    ventana_filtros.configure(bg="#10141b")
-    ventana_filtros.geometry("400x440")
+    ventana = tk.Toplevel(E.ventana)
+    ventana.title(f"Filtros para '{nombre}'")
+    ventana.configure(bg="#1e1e1e")
+    ventana.geometry("860x520")
+    ventana.minsize(720, 420)
+    try:
+        ventana.transient(E.ventana)
+    except Exception:
+        pass
 
-    tk.Label(
-        ventana_filtros, text=nombre, bg="#10141b", fg="white",
-        font=(E.FUENTE_UI, 11, "bold")
-    ).pack(anchor="w", padx=10, pady=(10, 0))
+    estado = {"filtros": [], "seleccionado": None, "sondeo_id": None}
 
-    marco_lista = tk.Frame(ventana_filtros, bg="#10141b")
-    marco_lista.pack(fill="both", expand=True, padx=10, pady=10)
+    # Layout principal
+    raiz = tk.Frame(ventana, bg="#1e1e1e")
+    raiz.pack(fill="both", expand=True, padx=10, pady=10)
 
-    def cerrar():
-        if E._dialogo_filtros_abierto["nombre"] == nombre:
-            E._dialogo_filtros_abierto["nombre"] = None
-            E._dialogo_filtros_abierto["refrescar"] = None
-            E._dialogo_filtros_abierto["ventana"] = None
-        ventana_filtros.destroy()
+    panel_izq = tk.Frame(raiz, bg="#1e1e1e", width=320)
+    panel_izq.pack(side="left", fill="y")
+    panel_izq.pack_propagate(False)
 
-    ventana_filtros.protocol("WM_DELETE_WINDOW", cerrar)
+    panel_der = tk.Frame(raiz, bg="#2a2a2a", highlightbackground="#3a3a3a", highlightthickness=1)
+    panel_der.pack(side="left", fill="both", expand=True, padx=(10, 0))
+
+    # --- Izquierda: encabezado + lista + botones ---
+    tk.Label(panel_izq, text="Filtros de audio/efecto", bg="#1e1e1e", fg="#d0d0d0",
+             font=(E.FUENTE_UI, 9, "bold"), anchor="w").pack(fill="x", pady=(0, 4))
+
+    marco_lista = tk.Frame(panel_izq, bg="#2a2a2a", highlightbackground="#3a3a3a", highlightthickness=1)
+    marco_lista.pack(fill="both", expand=True)
+
+    canvas_lista = tk.Canvas(marco_lista, bg="#2a2a2a", highlightthickness=0)
+    scroll_lista = ttk.Scrollbar(marco_lista, orient="vertical", command=canvas_lista.yview)
+    interior_lista = tk.Frame(canvas_lista, bg="#2a2a2a")
+    interior_lista.bind("<Configure>", lambda e: canvas_lista.configure(scrollregion=canvas_lista.bbox("all")))
+    win_lista = canvas_lista.create_window((0, 0), window=interior_lista, anchor="nw")
+    canvas_lista.bind("<Configure>", lambda e: canvas_lista.itemconfig(win_lista, width=e.width))
+    canvas_lista.configure(yscrollcommand=scroll_lista.set)
+    canvas_lista.pack(side="left", fill="both", expand=True)
+    scroll_lista.pack(side="right", fill="y")
+    _habilitar_scroll_con_rueda(canvas_lista)
+
+    # Barra inferior de iconos estilo OBS
+    barra = tk.Frame(panel_izq, bg="#1e1e1e")
+    barra.pack(fill="x", pady=(6, 0))
+
+    iconos = {}
+    for clave, archivo in (("agregar", "agregar.svg"), ("quitar", "trash.svg"),
+                           ("arriba", "up.svg"), ("abajo", "down.svg")):
+        iconos[clave] = _icono_svg(archivo, 16, "#d7deea")
+
+    def _btn_icono(parent, clave, comando, texto_alt):
+        img = iconos.get(clave)
+        if img is not None:
+            b = tk.Button(parent, image=img, command=comando, bg="#2f2f2f", activebackground="#454545",
+                          relief="flat", bd=0, padx=6, pady=4, cursor="hand2")
+            b._img = img
+        else:
+            b = tk.Button(parent, text=texto_alt, command=comando, bg="#2f2f2f", fg="#d7deea",
+                          activebackground="#454545", relief="flat", bd=0, padx=8, pady=4, cursor="hand2")
+        b.pack(side="left", padx=(0, 4))
+        return b
+
+    def _obtener_seleccion():
+        return estado.get("seleccionado")
+
+    def _seleccionar(nombre_filtro):
+        estado["seleccionado"] = nombre_filtro
+        _pintar_lista()
+        _mostrar_editor(nombre_filtro)
+
+    def _mover_filtro(delta):
+        nf = _obtener_seleccion()
+        if not nf:
+            return
+        nombres = [mod_obs_eventos._valor(f, "filter_name", "filterName") for f in estado["filtros"]]
+        if nf not in nombres:
+            return
+        i = nombres.index(nf)
+        j = i + delta
+        if j < 0 or j >= len(nombres):
+            return
+        try:
+            fn = getattr(E.cliente_obs, "set_source_filter_index", None)
+            if fn is None:
+                messagebox.showinfo(
+                    "No disponible",
+                    "Esta versión del cliente OBS no soporta reordenar filtros por API.",
+                    parent=ventana,
+                )
+                return
+            fn(nombre, nf, j)
+        except Exception as e:
+            messagebox.showerror("Error", f"No se pudo mover el filtro.\n\n{e}", parent=ventana)
+            return
+        E.ventana.after(120, refrescar)
+
+    def _eliminar_seleccionado():
+        nf = _obtener_seleccion()
+        if not nf:
+            return
+        if not messagebox.askyesno("Eliminar filtro", f"¿Eliminar el filtro '{nf}'?", parent=ventana):
+            return
+        try:
+            E.cliente_obs.remove_source_filter(nombre, nf)
+        except Exception as e:
+            messagebox.showerror("Error", f"No se pudo eliminar el filtro.\n\n{e}")
+            return
+        estado["seleccionado"] = None
+        E.ventana.after(120, refrescar)
+        mod_obs_eventos._refrescar_ganancia_fuente_en_hilo(nombre)
+
+    def _agregar():
+        def _al_crear(nombre_nuevo):
+            estado["seleccionado"] = nombre_nuevo
+            refrescar()
+        _abrir_selector_nuevo_filtro(nombre, al_crear=_al_crear)
+
+    _btn_icono(barra, "agregar", _agregar, "+")
+    _btn_icono(barra, "quitar", _eliminar_seleccionado, "-")
+    _btn_icono(barra, "arriba", lambda: _mover_filtro(-1), "Arriba")
+    _btn_icono(barra, "abajo", lambda: _mover_filtro(1), "Abajo")
+
+    # --- Derecha: editor embebido ---
+    encabezado_der = tk.Frame(panel_der, bg="#2a2a2a")
+    encabezado_der.pack(fill="x", padx=10, pady=(10, 6))
+    tk.Label(encabezado_der, text="Propiedades del filtro", bg="#2a2a2a", fg="#d0d0d0",
+             font=(E.FUENTE_UI, 10, "bold")).pack(side="left")
+    etiqueta_filtro_sel = tk.Label(encabezado_der, text="", bg="#2a2a2a", fg="#8e9ab3",
+                                   font=(E.FUENTE_UI, 9))
+    etiqueta_filtro_sel.pack(side="left", padx=(8, 0))
+
+    cuerpo_der = tk.Frame(panel_der, bg="#2a2a2a")
+    cuerpo_der.pack(fill="both", expand=True, padx=10, pady=(0, 10))
+
+    def _limpiar_editor():
+        trabajo = estado.get("sondeo_id")
+        if trabajo is not None:
+            try:
+                ventana.after_cancel(trabajo)
+            except Exception:
+                pass
+            estado["sondeo_id"] = None
+        for w in cuerpo_der.winfo_children():
+            w.destroy()
+
+    def _mostrar_editor(nombre_filtro):
+        _limpiar_editor()
+        if not nombre_filtro:
+            etiqueta_filtro_sel.config(text="")
+            tk.Label(cuerpo_der, text="Seleccioná un filtro para ver sus ajustes.",
+                     bg="#2a2a2a", fg="#8e9ab3", font=(E.FUENTE_UI, 10)).pack(anchor="w", pady=20)
+            return
+        etiqueta_filtro_sel.config(text=f"- {nombre_filtro}")
+        _construir_editor_ajustes_en_frame(cuerpo_der, nombre, nombre_filtro, ventana, estado)
+
+    def _pintar_lista():
+        for w in interior_lista.winfo_children():
+            w.destroy()
+        seleccionado = estado.get("seleccionado")
+        if not estado["filtros"]:
+            tk.Label(interior_lista, text="No hay filtros en esta fuente.", bg="#2a2a2a", fg="#8e9ab3",
+                     font=(E.FUENTE_UI, 9), anchor="w", padx=8, pady=10).pack(fill="x")
+            return
+        for filtro in estado["filtros"]:
+            nf = mod_obs_eventos._valor(filtro, "filter_name", "filterName")
+            habilitado = bool(mod_obs_eventos._valor(filtro, "filter_enabled", "filterEnabled"))
+            es_sel = (nf == seleccionado)
+            fila = tk.Frame(interior_lista, bg=("#3a5a78" if es_sel else "#2a2a2a"))
+            fila.pack(fill="x")
+            # icono ojo (visibilidad)
+            icono_ojo = _icono_svg("visible.svg" if habilitado else "invisible.svg", 16, "#d7deea" if habilitado else "#7a7a7a")
+            btn_ojo = tk.Button(fila, image=icono_ojo if icono_ojo else None,
+                                text="" if icono_ojo else ("O" if habilitado else "-"),
+                                command=lambda n=nf, v=not habilitado: _toggle(n, v),
+                                bg=fila["bg"], activebackground="#455a70", relief="flat", bd=0,
+                                padx=6, pady=4, cursor="hand2", fg="#d7deea")
+            if icono_ojo:
+                btn_ojo._img = icono_ojo
+            btn_ojo.pack(side="left")
+            lbl = tk.Label(fila, text=nf, bg=fila["bg"], fg=("#ffffff" if habilitado else "#9a9a9a"),
+                           font=(E.FUENTE_UI, 10), anchor="w", padx=6, pady=6)
+            lbl.pack(side="left", fill="x", expand=True)
+            # click selecciona
+            for w in (fila, lbl):
+                w.bind("<Button-1>", lambda e, n=nf: _seleccionar(n))
+
+    def _toggle(nombre_filtro, habilitar):
+        try:
+            E.cliente_obs.set_source_filter_enabled(nombre, nombre_filtro, habilitar)
+        except Exception as e:
+            messagebox.showerror("Error", f"No se pudo cambiar el filtro.\n\n{e}", parent=ventana)
+            return
+        E.ventana.after(80, refrescar)
+        mod_obs_eventos._refrescar_ganancia_fuente_en_hilo(nombre)
 
     def refrescar():
-        for w in marco_lista.winfo_children():
-            w.destroy()
         try:
             from consola_obs.obs import cliente as mod_obs_cliente
             filtros = mod_obs_cliente._lista_de(
                 E.cliente_obs.get_source_filter_list(nombre), "filters")
         except Exception as e:
-            tk.Label(
-                marco_lista, text=f"No se pudieron leer los filtros.\n\n{e}",
-                bg="#10141b", fg="#ff8a95", wraplength=340, justify="left"
-            ).pack(pady=20)
+            filtros = []
+            _limpiar_editor()
+            for w in interior_lista.winfo_children():
+                w.destroy()
+            tk.Label(interior_lista, text=f"No se pudieron leer los filtros.\n\n{e}", bg="#2a2a2a", fg="#ff8a95",
+                     wraplength=280, justify="left", padx=8, pady=10).pack(fill="x")
             return
+        estado["filtros"] = filtros
+        nombres = [mod_obs_eventos._valor(f, "filter_name", "filterName") for f in filtros]
+        sel = estado.get("seleccionado")
+        if sel not in nombres:
+            estado["seleccionado"] = nombres[0] if nombres else None
+        _pintar_lista()
+        # solo reconstruir editor si cambió la selección o no hay editor
+        actual = estado.get("_editor_filtro")
+        deseado = estado.get("seleccionado")
+        if actual != deseado:
+            estado["_editor_filtro"] = deseado
+            _mostrar_editor(deseado)
+        else:
+            # refresco suave: mantener editor (el sondeo interno ya actualiza valores)
+            pass
 
-        if not filtros:
-            tk.Label(
-                marco_lista, text="Esta fuente no tiene filtros.",
-                bg="#10141b", fg="#8e9ab3", font=(E.FUENTE_UI, 9)
-            ).pack(pady=20)
-            return
+    def cerrar():
+        trabajo = estado.get("sondeo_id")
+        if trabajo is not None:
+            try:
+                ventana.after_cancel(trabajo)
+            except Exception:
+                pass
+            estado["sondeo_id"] = None
+        if E._dialogo_filtros_abierto.get("nombre") == nombre:
+            E._dialogo_filtros_abierto["nombre"] = None
+            E._dialogo_filtros_abierto["refrescar"] = None
+            E._dialogo_filtros_abierto["ventana"] = None
+        try:
+            ventana.destroy()
+        except Exception:
+            pass
 
-        for filtro in filtros:
-            nombre_filtro = mod_obs_eventos._valor(filtro, "filter_name", "filterName")
-            tipo_filtro = mod_obs_eventos._valor(filtro, "filter_kind", "filterKind")
-            habilitado = mod_obs_eventos._valor(filtro, "filter_enabled", "filterEnabled")
-
-            fila = tk.Frame(marco_lista, bg="#0f1319", highlightbackground="#0e1219", highlightthickness=1)
-            fila.pack(fill="x", pady=3)
-
-            var_habilitado = tk.BooleanVar(value=bool(habilitado))
-
-            def _alternar_filtro(nf=nombre_filtro, var=var_habilitado):
-                try:
-                    E.cliente_obs.set_source_filter_enabled(nombre, nf, var.get())
-                except Exception as e:
-                    messagebox.showerror("Error", f"No se pudo cambiar el filtro.\n\n{e}")
-                    return
-                mod_obs_eventos._refrescar_ganancia_fuente_en_hilo(nombre)
-
-            tk.Checkbutton(
-                fila, variable=var_habilitado, command=_alternar_filtro,
-                bg="#0f1319", activebackground="#141820", selectcolor="#131825",
-                fg="white", activeforeground="white"
-            ).pack(side="left", padx=4)
-
-            tk.Label(
-                fila, text=f"{nombre_filtro}\n{tipo_filtro}", bg="#0f1319", fg="white",
-                font=(E.FUENTE_UI, 9), justify="left", anchor="w"
-            ).pack(side="left", padx=4, pady=4, fill="x", expand=True)
-
-            tk.Button(
-                fila, text="Ajustes", command=lambda nf=nombre_filtro: _abrir_editor_ajustes_filtro(nombre, nf),
-                bg="#2d394b", fg="white", relief="flat", font=(E.FUENTE_UI, 8)
-            ).pack(side="right", padx=4)
-
-            def _eliminar_filtro(nf=nombre_filtro):
-                if messagebox.askyesno("Eliminar filtro", f"¿Eliminar el filtro '{nf}'?"):
-                    try:
-                        E.cliente_obs.remove_source_filter(nombre, nf)
-                        refrescar()
-                        mod_obs_eventos._refrescar_ganancia_fuente_en_hilo(nombre)
-                    except Exception as e:
-                        messagebox.showerror("Error", f"No se pudo eliminar el filtro.\n\n{e}")
-
-            tk.Button(
-                fila, text="✕", command=_eliminar_filtro,
-                bg="#ff5567", fg="white", relief="flat", font=(E.FUENTE_UI, 8)
-            ).pack(side="right", padx=(4, 8))
-
+    ventana.protocol("WM_DELETE_WINDOW", cerrar)
     E._dialogo_filtros_abierto["nombre"] = nombre
     E._dialogo_filtros_abierto["refrescar"] = refrescar
-    E._dialogo_filtros_abierto["ventana"] = ventana_filtros
-
-    def _al_crear_filtro_nuevo(nombre_filtro_creado):
-        # Al crear un filtro desde ACÁ, OBS de todas formas manda el
-        # evento SourceFilterCreated (le hace eco a todos los clientes,
-        # incluido éste), que ya refresca la lista sólo con eso — pero
-        # se refresca también al toque, sin esperar la ida y vuelta por
-        # la red, y de paso se le abre el editor de ajustes en el acto
-        # para no obligar a un segundo click.
-        refrescar()
-        mod_obs_eventos._refrescar_ganancia_fuente_en_hilo(nombre)
-        _abrir_editor_ajustes_filtro(nombre, nombre_filtro_creado)
-
-    marco_botones_inferior = tk.Frame(ventana_filtros, bg="#10141b")
-    marco_botones_inferior.pack(pady=(0, 8))
-
-    tk.Button(
-        marco_botones_inferior, text="➕ Agregar filtro", command=lambda: _abrir_selector_nuevo_filtro(nombre, _al_crear_filtro_nuevo),
-        bg=E.color_acento(), fg="#131825", relief="flat", font=(E.FUENTE_UI, 9, "bold")
-    ).pack(side="left", padx=(0, 6))
-
-    tk.Button(
-        marco_botones_inferior, text="↻ Actualizar", command=refrescar,
-        bg="#252c38", fg="white", relief="flat", font=(E.FUENTE_UI, 9)
-    ).pack(side="left")
+    E._dialogo_filtros_abierto["ventana"] = ventana
 
     refrescar()
-
-
-def _valor_obs_o_defecto(ajustes, clave, defecto):
-    """El valor que trajo OBS para esa clave si está presente (incluso
-    si es 0, False o ""), o si no, el valor por defecto del esquema."""
-    if clave in ajustes and ajustes[clave] is not None:
-        return ajustes[clave]
-    return defecto
-
-
-def _valores_equivalentes(a, b):
-    """Compara dos valores de ajuste tolerando el redondeo de punto
-    flotante que puede introducir el viaje de ida y vuelta por JSON,
-    para no hacer "temblar" una barra por una diferencia de milésimas
-    que en realidad no cambió nada."""
-    if isinstance(a, (int, float)) and isinstance(b, (int, float)) and not isinstance(a, bool) and not isinstance(b, bool):
-        return abs(float(a) - float(b)) < 1e-4
-    return a == b
-
-
-def _construir_opciones_sidechain():
-    """Fuentes que se pueden elegir como "Fuente de atenuación/
-    reducción" (sidechain) de un compresor: las mismas fuentes de
-    audio que ya están en la consola, más "Ninguno" primero -tal como
-    hace el desplegable equivalente dentro de OBS."""
-    opciones = [("Ninguno", "none")]
-    for nombre_fuente_disp in sorted(E.fuentes.keys()):
-        opciones.append((nombre_fuente_disp, nombre_fuente_disp))
-    return opciones
-
-
-def _rango_para_campo(clave, valor):
-    """Adivina un rango razonable (mínimo, máximo) para la barra
-    deslizante de un campo de ajuste de filtro, según su nombre."""
-    clave_baja = clave.lower()
-    for patron, rango in E.RANGOS_CAMPOS_FILTRO:
-        if patron in clave_baja:
-            return rango
-    if isinstance(valor, float) and 0 <= valor <= 1:
-        return (0.0, 1.0)
-    if isinstance(valor, bool):
-        return (0, 1)
-    amplitud = max(10, abs(valor) * 2)
-    minimo = -amplitud if valor < 0 else 0
-    return (minimo, amplitud)
-
 
 def _abrir_editor_ajustes_filtro(nombre_fuente, nombre_filtro):
     """Editor de los ajustes de un filtro con controles simples: una
@@ -436,20 +516,20 @@ def _abrir_editor_ajustes_filtro(nombre_fuente, nombre_filtro):
 
     editor = tk.Toplevel(E.ventana)
     editor.title(f"Ajustes — {nombre_filtro}")
-    editor.configure(bg="#10141b")
+    editor.configure(bg="#2a2a2a")
     editor.geometry("400x560")
 
     tk.Label(
         editor, text=f"{nombre_fuente} · {nombre_filtro}",
-        bg="#10141b", fg="white", font=(E.FUENTE_UI, 11, "bold")
+        bg="#2a2a2a", fg="white", font=(E.FUENTE_UI, 11, "bold")
     ).pack(anchor="w", padx=12, pady=(12, 8))
 
-    marco_scroll = tk.Frame(editor, bg="#10141b")
+    marco_scroll = tk.Frame(editor, bg="#2a2a2a")
     marco_scroll.pack(fill="both", expand=True, padx=12)
 
-    canvas_ajustes = tk.Canvas(marco_scroll, bg="#10141b", highlightthickness=0)
+    canvas_ajustes = tk.Canvas(marco_scroll, bg="#2a2a2a", highlightthickness=0)
     scrollbar_ajustes = ttk.Scrollbar(marco_scroll, orient="vertical", command=canvas_ajustes.yview)
-    marco_campos = tk.Frame(canvas_ajustes, bg="#10141b")
+    marco_campos = tk.Frame(canvas_ajustes, bg="#2a2a2a")
     marco_campos.bind(
         "<Configure>", lambda e: canvas_ajustes.configure(scrollregion=canvas_ajustes.bbox("all"))
     )
@@ -492,6 +572,9 @@ def _abrir_editor_ajustes_filtro(nombre_fuente, nombre_filtro):
     _actualizar_visibilidad_condicional = lambda: None
 
     trabajo_sondeo = {"id": None}
+    # exponer para limpieza externa
+    estado["sondeo_id"] = None
+    _orig_set = None
 
     def aplicar(*_ignorar):
         nuevos_ajustes = dict(claves_avanzadas)
@@ -515,18 +598,18 @@ def _abrir_editor_ajustes_filtro(nombre_fuente, nombre_filtro):
             mod_obs_eventos._refrescar_ganancia_fuente_en_hilo(nombre_fuente)
 
     def _crear_barra(clave, etiqueta_texto, minimo, maximo, paso, sufijo, valor_inicial, es_entero):
-        fila = tk.Frame(marco_campos, bg="#10141b")
+        fila = tk.Frame(marco_campos, bg="#2a2a2a")
         fila.pack(fill="x", pady=6)
         filas_por_clave[clave] = fila
 
-        cabecera_campo = tk.Frame(fila, bg="#10141b")
+        cabecera_campo = tk.Frame(fila, bg="#2a2a2a")
         cabecera_campo.pack(fill="x")
         tk.Label(
-            cabecera_campo, text=etiqueta_texto, bg="#10141b", fg="#8e9ab3", font=(E.FUENTE_UI, 9)
+            cabecera_campo, text=etiqueta_texto, bg="#2a2a2a", fg="#8e9ab3", font=(E.FUENTE_UI, 9)
         ).pack(side="left")
         valor_mostrado_inicial = round(float(valor_inicial)) if es_entero else float(valor_inicial)
         etiqueta_valor = tk.Label(
-            cabecera_campo, text=f"{valor_mostrado_inicial:g}{sufijo}", bg="#10141b", fg=E.color_acento_claro() if E.es_moderna() else "#2fd693",
+            cabecera_campo, text=f"{valor_mostrado_inicial:g}{sufijo}", bg="#2a2a2a", fg=E.color_acento_claro() if E.es_moderna() else "#2fd693",
             font=(E.FUENTE_UI, 9, "bold")
         )
         etiqueta_valor.pack(side="right")
@@ -564,11 +647,11 @@ def _abrir_editor_ajustes_filtro(nombre_fuente, nombre_filtro):
         actualizadores[clave] = _actualizar_desde_afuera
 
     def _crear_lista(clave, etiqueta_texto, valor_inicial, opciones_fijas=None):
-        fila = tk.Frame(marco_campos, bg="#10141b")
+        fila = tk.Frame(marco_campos, bg="#2a2a2a")
         fila.pack(fill="x", pady=6)
         filas_por_clave[clave] = fila
         tk.Label(
-            fila, text=etiqueta_texto, bg="#10141b", fg="#8e9ab3", font=(E.FUENTE_UI, 9)
+            fila, text=etiqueta_texto, bg="#2a2a2a", fg="#8e9ab3", font=(E.FUENTE_UI, 9)
         ).pack(anchor="w")
 
         # Con 'opciones_fijas' (por ejemplo Preajuste, Detector o
@@ -604,14 +687,14 @@ def _abrir_editor_ajustes_filtro(nombre_fuente, nombre_filtro):
         hay forma de saber de antemano qué extensión de archivo de
         plugin usa cada sistema (.dll en Windows, .vst/.vst3 en
         macOS, etc.), así que el selector no filtra por tipo-."""
-        fila = tk.Frame(marco_campos, bg="#10141b")
+        fila = tk.Frame(marco_campos, bg="#2a2a2a")
         fila.pack(fill="x", pady=6)
         filas_por_clave[clave] = fila
         tk.Label(
-            fila, text=etiqueta_texto, bg="#10141b", fg="#8e9ab3", font=(E.FUENTE_UI, 9)
+            fila, text=etiqueta_texto, bg="#2a2a2a", fg="#8e9ab3", font=(E.FUENTE_UI, 9)
         ).pack(anchor="w")
 
-        marco_campo = tk.Frame(fila, bg="#10141b")
+        marco_campo = tk.Frame(fila, bg="#2a2a2a")
         marco_campo.pack(fill="x", pady=(2, 0))
 
         var_txt = tk.StringVar(value=valor_inicial or "")
@@ -704,7 +787,7 @@ def _abrir_editor_ajustes_filtro(nombre_fuente, nombre_filtro):
                 var_bool = tk.BooleanVar(value=valor)
                 tk.Checkbutton(
                     marco_campos, text=clave, variable=var_bool, command=aplicar,
-                    bg="#10141b", fg="white", activebackground="#10141b", activeforeground="white",
+                    bg="#2a2a2a", fg="white", activebackground="#10141b", activeforeground="white",
                     selectcolor="#0f1319", font=(E.FUENTE_UI, 9), anchor="w"
                 ).pack(fill="x", pady=4)
                 controles[clave] = var_bool.get
@@ -716,9 +799,9 @@ def _abrir_editor_ajustes_filtro(nombre_fuente, nombre_filtro):
                 _crear_barra(clave, clave, minimo, maximo, (1 if es_entero else 0.1), "", valor, es_entero)
 
             elif isinstance(valor, str):
-                fila = tk.Frame(marco_campos, bg="#10141b")
+                fila = tk.Frame(marco_campos, bg="#2a2a2a")
                 fila.pack(fill="x", pady=4)
-                tk.Label(fila, text=clave, bg="#10141b", fg="#8e9ab3", font=(E.FUENTE_UI, 9)).pack(anchor="w")
+                tk.Label(fila, text=clave, bg="#2a2a2a", fg="#8e9ab3", font=(E.FUENTE_UI, 9)).pack(anchor="w")
                 var_txt = tk.StringVar(value=valor)
                 entrada = tk.Entry(
                     fila, textvariable=var_txt, bg="#0f1319", fg="white",
@@ -736,7 +819,7 @@ def _abrir_editor_ajustes_filtro(nombre_fuente, nombre_filtro):
         if not ajustes:
             tk.Label(
                 marco_campos, text="Este filtro no tiene ajustes editables.",
-                bg="#10141b", fg="#8e9ab3", font=(E.FUENTE_UI, 9)
+                bg="#2a2a2a", fg="#8e9ab3", font=(E.FUENTE_UI, 9)
             ).pack(pady=20)
 
     if claves_avanzadas:
@@ -744,7 +827,7 @@ def _abrir_editor_ajustes_filtro(nombre_fuente, nombre_filtro):
             marco_campos,
             text=f"({len(claves_avanzadas)} ajuste(s) avanzado(s) no se muestran acá,\n"
                  "pero se conservan tal cual al aplicar.)",
-            bg="#10141b", fg="#79859f", font=(E.FUENTE_UI, 7), justify="left"
+            bg="#2a2a2a", fg="#79859f", font=(E.FUENTE_UI, 7), justify="left"
         ).pack(anchor="w", pady=(12, 0))
 
     # Las barras y los desplegables ya aplican solos al tocarlos; este
@@ -772,13 +855,15 @@ def _abrir_editor_ajustes_filtro(nombre_fuente, nombre_filtro):
     # agarrado en ese instante.
     def _sondear_cambios_externos():
         if not E.conectado:
-            trabajo_sondeo["id"] = editor.after(500, _sondear_cambios_externos)
+            trabajo_sondeo["id"] = ventana_padre.after(500, _sondear_cambios_externos)
+            estado["sondeo_id"] = trabajo_sondeo["id"]
             return
         try:
             info_actual = E.cliente_obs.get_source_filter(nombre_fuente, nombre_filtro)
             ajustes_actuales = mod_obs_eventos._valor(info_actual, "filter_settings", "filterSettings") or {}
         except Exception:
-            trabajo_sondeo["id"] = editor.after(500, _sondear_cambios_externos)
+            trabajo_sondeo["id"] = ventana_padre.after(500, _sondear_cambios_externos)
+            estado["sondeo_id"] = trabajo_sondeo["id"]
             return
 
         for clave, actualizador in actualizadores.items():
@@ -800,16 +885,43 @@ def _abrir_editor_ajustes_filtro(nombre_fuente, nombre_filtro):
         # toque algo acá.
         _actualizar_visibilidad_condicional()
 
-        trabajo_sondeo["id"] = editor.after(500, _sondear_cambios_externos)
+        trabajo_sondeo["id"] = ventana_padre.after(500, _sondear_cambios_externos)
+        estado["sondeo_id"] = trabajo_sondeo["id"]
 
     def _cerrar_editor():
         if trabajo_sondeo["id"] is not None:
             try:
-                editor.after_cancel(trabajo_sondeo["id"])
+                ventana_padre.after_cancel(trabajo_sondeo["id"])
             except Exception:
                 pass
             trabajo_sondeo["id"] = None
-        editor.destroy()
+        if estado.get("sondeo_id") is not None:
+            estado["sondeo_id"] = None
 
-    editor.protocol("WM_DELETE_WINDOW", _cerrar_editor)
-    trabajo_sondeo["id"] = editor.after(500, _sondear_cambios_externos)
+    # limpiar sondeo cuando se destruye el panel embebido
+    contenedor._cancelar_sondeo = _cerrar_editor
+    contenedor.bind("<Destroy>", lambda e: _cerrar_editor() if e.widget == contenedor else None)
+    trabajo_sondeo["id"] = ventana_padre.after(500, _sondear_cambios_externos)
+    estado["sondeo_id"] = trabajo_sondeo["id"]
+
+
+def _abrir_editor_ajustes_filtro(nombre_fuente, nombre_filtro):
+    """Compat: abre ventana simple delegando al editor embebido."""
+    # fallback simple: abrir ventana propia con el editor embebido
+    if not E.conectado:
+        return
+    win = tk.Toplevel(E.ventana)
+    win.title(f"Ajustes - {nombre_filtro}")
+    win.configure(bg="#2a2a2a")
+    win.geometry("460x560")
+    estado = {"sondeo_id": None}
+    frame = tk.Frame(win, bg="#2a2a2a")
+    frame.pack(fill="both", expand=True, padx=10, pady=10)
+    _construir_editor_ajustes_en_frame(frame, nombre_fuente, nombre_filtro, win, estado)
+    def _cerrar():
+        sid = estado.get("sondeo_id")
+        if sid:
+            try: win.after_cancel(sid)
+            except Exception: pass
+        win.destroy()
+    win.protocol("WM_DELETE_WINDOW", _cerrar)

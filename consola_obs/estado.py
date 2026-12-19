@@ -215,6 +215,10 @@ _dialogo_filtros_abierto = {"nombre": None, "refrescar": None, "ventana": None}
 # si se abren unas Propiedades nuevas mientras ésta seguía abierta.
 _dialogo_propiedades_abierto = {"nombre": None, "ventana": None}
 
+# Fuente seleccionada en la UI (clic sobre la tarjeta). La usan los
+# botones fijos "Propiedades"/"Filtros" y el indicador visual.
+fuente_seleccionada = None
+
 _panel_en_arrastre = {"origen": None}
 
 # Caché de placas ya renderizadas. La clave incluye tamaño, color y
