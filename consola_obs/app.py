@@ -885,6 +885,14 @@ def main():
         mod_sync_ui_arranque.iniciar_verificacion_ultima_pc()
     except Exception as e:
         print(f"Sync: no se pudo verificar la última PC: {e}")
+    # Latido al panel de la PC del OBS: le avisa cada pocos segundos si el
+    # OBS-WebSocket de esta Consola está conectado y cómo están los archivos.
+    try:
+        from consola_obs.sync import latido as mod_latido
+        from consola_obs import red as mod_red_latido
+        mod_latido.iniciar(log=lambda m: mod_red_latido.log_conexion("SYNC", m))
+    except Exception as e:
+        print(f"Sync: no se pudo iniciar el latido: {e}")
     # Chequeo automático de actualización en GitHub (hilo daemon, con
     # demora para no competir con el arranque).
     try:

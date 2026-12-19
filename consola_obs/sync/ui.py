@@ -233,8 +233,22 @@ def _iniciar_puntos():
         E._detener_puntos_sync = None
 
 
+def _latido_sync(activo):
+    """Le avisa al latido si hay un sync en curso (no compara archivos en
+    paralelo) y, al terminar, le pide comparar de nuevo. Nunca lanza."""
+    try:
+        from consola_obs.sync import latido as mod_latido
+        lat = mod_latido.instancia()
+        lat.sync_en_curso(activo)
+        if not activo:
+            lat.pedir_chequeo()
+    except Exception:
+        pass
+
+
 def _detener_puntos():
     """Frena la animación. Se llama ANTES de escribir el texto final."""
+    _latido_sync(False)
     try:
         detener = getattr(E, "_detener_puntos_sync", None)
         E._detener_puntos_sync = None
@@ -268,6 +282,7 @@ def sincronizar_ahora():
         except Exception:
             pass
         _iniciar_puntos()
+        _latido_sync(True)
         abrir_ventana_log()
         _log_a_ventana(f"--- Sync con {ip}:{puerto} ---")
     except Exception as e:

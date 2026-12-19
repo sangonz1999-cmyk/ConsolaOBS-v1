@@ -65,6 +65,9 @@ FILES_TIMEOUT = 300.0   # /files hashea toda la musica en la Consola: puede tard
 RECHEQUEO_SEG = 300.0   # con el vinculo vivo, se vuelve a comprobar cada 5 min
 QUIETO_SEG = 8.0        # tras un sync de la Consola: esperar este silencio y comprobar
 SYNC_ACTIVO_SEG = 6.0   # tras el ultimo pedido de sync de la Consola se sigue mostrando "sincronizando"
+HB_VIGENTE_SEG = 15.0     # el latido de la Consola (cada ~5 s) vale este tiempo: pasado, "sin señal"
+HB_MAX_BYTES = 4096       # tope del cuerpo de POST /heartbeat
+HB_COMPROBANDO_MAX_SEG = 300.0  # un "comprobando" del latido sin novedades por tanto ya no cuenta
 SYNC_COLGADO_SEG = 300.0  # tope: un pedido "en curso" sin novedades por tanto tiempo ya no cuenta
 RUTAS_CONTADAS = ("/download", "/upload")   # una transferencia de archivo = un pedido de estos
 # Alcance y tolerancia IGUALES a motor.py (ALCANCE_SYNC / TOL_MTIME_SEG).
@@ -268,6 +271,36 @@ def _msg_http(ip, puerto, status):
 
 RUTAS_DE_SYNC = ("/files", "/download", "/upload", "/file")
 
+_ESTADOS_ARCHIVOS = ("pendiente", "comprobando", "ok", "diferencias", "error")
+
+
+def _limpio(valor, largo):
+    """Texto corto y sin caracteres de control (viene de la red). Pura."""
+    try:
+        t = "".join(c for c in str(valor if valor is not None else "") if c.isprintable())
+        return t.strip()[:largo]
+    except Exception:
+        return ""
+
+
+def _entero(valor, tope=10 ** 6):
+    try:
+        return max(0, min(int(valor), tope))
+    except Exception:
+        return 0
+
+
+def _archivos_de_latido(a):
+    """Resumen de archivos que manda la Consola en su latido -> dict del panel
+    (o None si no sirve). 'subir' = falta en esta PC; 'bajar' = falta en la
+    Consola; 'borrar' (borrados pendientes) se suma en 'diferentes'. Pura."""
+    if not isinstance(a, dict) or a.get("estado") not in _ESTADOS_ARCHIVOS:
+        return None
+    return {"estado": a["estado"], "faltan_aqui": _entero(a.get("subir")),
+            "faltan_alla": _entero(a.get("bajar")),
+            "diferentes": _entero(a.get("borrar")) + _entero(a.get("diferentes")),
+            "detalle": _limpio(a.get("detalle"), 200)}
+
 
 def _misma_ip(a, b):
     """Compara IPs tolerando el prefijo ::ffff: de IPv4 mapeada. Nunca lanza."""
@@ -278,6 +311,11 @@ def _misma_ip(a, b):
         return n(a) == n(b)
     except Exception:
         return False
+
+
+def status_no_401(error):
+    """True si el texto de error NO es el de clave rechazada (esa se deja)."""
+    return "clave no coincide" not in (error or "")
 
 
 class Estado:
@@ -302,6 +340,16 @@ class Estado:
         self._sync_hechos = 0         # archivos (subida/bajada) que pidio en este sync
         self._sync_total = None       # pendientes segun la ultima comprobacion (None = no se sabe)
         self._comprobando = False
+        # Latido: la Consola avisa cada ~5 s (POST /heartbeat) con el estado de
+        # su OBS-WebSocket y de los archivos. Es saliente: no depende de que
+        # esta PC pueda entrar al puerto de la Consola.
+        self._hb_visto = False        # llego algun latido en esta sesion
+        self.hb_ts = None
+        self.hb_obs = None            # True/False: OBS-WebSocket de la Consola
+        self.hb_obs_host = ""
+        self.hb_host = ""
+        self.hb_archivos = dict(self._archivos_vacio())
+        self._hb_pedir = False        # el panel pidio comprobar: se avisa en la proxima respuesta
         self.reiniciar = False
         self.httpd = None
         self.detener = threading.Event()
@@ -363,11 +411,82 @@ class Estado:
                 return "guardada"
             return "ok" if self.peer_ok is True else "sin_respuesta"
 
+    # --- latido de la Consola
+    def _hb_fresco_l(self):
+        """Con el lock tomado: llego un latido hace poco."""
+        return (self._hb_visto and self.hb_ts is not None
+                and self._reloj() - self.hb_ts <= HB_VIGENTE_SEG)
+
+    def hb_fresco(self):
+        with self._l:
+            return self._hb_fresco_l()
+
+    def _archivos_vigentes_l(self):
+        """Con el lock tomado: resumen de archivos que se muestra. Con latido,
+        el que mide la Consola; sin latido (Consola vieja), el propio."""
+        if not self._hb_visto:
+            return self.archivos
+        a = self.hb_archivos
+        if (a["estado"] == "comprobando" and a["ts"] is not None
+                and self._reloj() - a["ts"] > HB_COMPROBANDO_MAX_SEG):
+            return dict(self._archivos_vacio())
+        return a
+
+    def registrar_latido(self, ip, datos, puerto_defecto=None):
+        """POST /heartbeat autenticado de la Consola. La clave ya fue validada:
+        alcanza como vinculo (igual que un PAIR) y cura cambios de IP. Devuelve
+        la respuesta: {"ok": True, "comprobar": bool}. Nunca lanza."""
+        datos = datos if isinstance(datos, dict) else {}
+        ip = str(ip or "").strip()
+        if ip.lower().startswith("::ffff:"):
+            ip = ip[7:]
+        puerto = _puerto_de_mensaje(datos, puerto_defecto or self.peer_port or self.puerto)
+        obs = datos.get("obs") is True
+        host = _limpio(datos.get("host"), 60)
+        obs_host = _limpio(datos.get("obs_host"), 80)
+        arch = _archivos_de_latido(datos.get("archivos"))
+        guardar = False
+        with self._l:
+            ahora = self._reloj()
+            cambio = not (_misma_ip(ip, self.peer_ip) and puerto == self.peer_port)
+            primero = not self._hb_visto
+            obs_previo = self.hb_obs
+            fue_fresco = self._hb_fresco_l()
+            self.peer_ip, self.peer_port = ip, puerto
+            self.peer_ok, self.peer_error = True, ""
+            self.peer_confirmado = True
+            self.fin_ventana = 0.0
+            if cambio:
+                self.archivos = self._archivos_vacio()
+                self.hb_archivos = dict(self._archivos_vacio())
+                guardar = True
+            self._hb_visto = True
+            self.hb_ts, self.hb_obs = ahora, obs
+            self.hb_obs_host, self.hb_host = obs_host, host
+            pedir = self._hb_pedir
+            self._hb_pedir = False
+            if arch is not None:
+                if pedir and arch["estado"] != "comprobando":
+                    arch["estado"] = "comprobando"   # la orden aun no llego a la Consola
+                self.hb_archivos = dict(arch, ts=ahora)
+        if guardar:
+            guardar_peer(ip, puerto)
+        if primero or cambio:
+            log("Latido de la Consola %s:%d: vinculo vivo (OBS %s)." %
+                (ip, puerto, "conectado" if obs else "NO conectado"))
+        elif obs_previo is not obs:
+            log("Consola %s: OBS-WebSocket %s." % (ip, "conectado" if obs else "desconectado"))
+        elif not fue_fresco:
+            log("Consola %s: volvio la señal." % ip)
+        return {"ok": True, "comprobar": bool(pedir)}
+
     def verificar_peer(self, http=None):
         """GET /ping al peer guardado. Actualiza peer_ok/peer_error."""
         http = http or pedir
         with self._l:
             ip, puerto, key = self.peer_ip, self.peer_port, self.key
+            if ip and self._hb_fresco_l():
+                return self.peer_ok       # el latido ya prueba que esta viva
         if not ip:
             return None
         try:
@@ -379,6 +498,11 @@ class Estado:
         with self._l:
             if (ip, puerto) != (self.peer_ip, self.peer_port):
                 return None           # cambio el peer mientras se verificaba
+            if not ok and self._hb_visto and status_no_401(error):
+                # antes mandaba latidos: el "rechazo la conexion" confunde
+                # (la Consola puede estar abierta con su puerto entrante cerrado)
+                error = ("La Consola dejó de avisar hace %d s (¿cerrada, sin red o "
+                         "suspendida?)." % max(0, int(self._reloj() - (self.hb_ts or 0))))
             previo = self.peer_ok
             self.peer_ok, self.peer_error = ok, error
             if previo is not ok:
@@ -413,7 +537,7 @@ class Estado:
         """Con el lock tomado. Arranca una corrida nueva si hubo silencio (cuenta
         desde cero y toma de base lo que dijo la ultima comprobacion)."""
         if not self._sync_activo_l(ahora):
-            a = self.archivos
+            a = self._archivos_vigentes_l()
             base = (a["faltan_aqui"] + a["faltan_alla"] + a["diferentes"]
                     if a["estado"] == "diferencias" else 0)
             self._sync_hechos = 0
@@ -446,6 +570,13 @@ class Estado:
     def pedir_comprobacion(self):
         """Pedido manual. Devuelve (ok, detalle)."""
         with self._l:
+            if self._hb_fresco_l():
+                # la Consola es quien compara: se le avisa en la respuesta de su
+                # proximo latido (<= ~5 s). Solo salida desde su lado.
+                self._hb_pedir = True
+                self.hb_archivos = dict(self.hb_archivos, estado="comprobando",
+                                        ts=self._reloj())
+                return True, ""
             if self.peer_ok is not True or not self.peer_confirmado:
                 return False, "Primero vinculá"
             self._forzar = True
@@ -454,6 +585,8 @@ class Estado:
 
     def toca_comprobar(self):
         with self._l:
+            if self._hb_visto:
+                return False      # con latido compara la Consola (no hace falta entrar a su puerto)
             if self.peer_ok is not True or not self.peer_confirmado or self._comprobando:
                 return False
             ahora = self._reloj()
@@ -529,7 +662,8 @@ class Estado:
         with self._l:
             v = self.vinculo()
             ahora = self._reloj()
-            a = self.archivos
+            a = self._archivos_vigentes_l()
+            fresco = self._hb_fresco_l()
             activo = self._sync_activo_l(ahora)
             hace = None
             if a["ts"] is not None and a["estado"] in ("ok", "diferencias", "error"):
@@ -554,6 +688,17 @@ class Estado:
                     "diferentes": a["diferentes"],
                     "hace_seg": hace if v == "ok" else None,
                     "detalle": a["detalle"] if v == "ok" else "",
+                },
+                "latido": {
+                    "visto": self._hb_visto,
+                    "fresco": fresco,
+                    "hace_seg": (max(0, int(ahora - self.hb_ts))
+                                 if self._hb_visto and self.hb_ts is not None else None),
+                    "consola": self.hb_host if self._hb_visto else "",
+                },
+                "obs": {
+                    "conectado": self.hb_obs if fresco else None,
+                    "host": self.hb_obs_host if fresco else "",
                 },
                 "sync": {
                     "activo": activo,
@@ -940,6 +1085,20 @@ def crear_handler(estado):
             if not self._autorizado():
                 self._json(401, {"detail": "API key invalida"})
                 return
+            if ruta == "/heartbeat":
+                try:
+                    largo = int(self.headers.get("Content-Length") or 0)
+                except Exception:
+                    largo = 0
+                if largo < 0 or largo > HB_MAX_BYTES:
+                    self._json(413, {"detail": "Cuerpo demasiado grande"})
+                    return
+                try:
+                    datos = json.loads(self.rfile.read(largo).decode("utf-8")) if largo else {}
+                except Exception:
+                    datos = {}
+                self._json(200, estado.registrar_latido(self.client_address[0], datos))
+                return
             if ruta != "/upload":
                 self._json(404, {"detail": "No existe"})
                 return
@@ -1133,8 +1292,6 @@ PANEL_HTML = r"""<!doctype html><html lang="es"><head><meta charset="utf-8"><tit
 <style>
 :root{
   --bg:#272A33;
-  --pri:#2B5FE8;
-  --prih:#4272F5;
   --idle:#3C404D;
   --idleh:#4A4F5E;
   --ok:#5CB85C;
@@ -1156,14 +1313,15 @@ html,body{margin:0;background:var(--bg);color:var(--tx);font:13px "Segoe UI",sys
 #route:empty{display:none}
 button{border:0;border-radius:4px;font:600 13px "Segoe UI",system-ui,sans-serif;cursor:pointer;transition:background .15s,color .15s}
 button:disabled{opacity:.4;cursor:not-allowed}
-.main{width:100%;height:40px;font-size:14px;background:var(--idle);color:var(--tx2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:0 10px}
-.main:hover:not(:disabled){background:var(--idleh);color:var(--tx)}
-.main.wait{cursor:default}
-.main.ok{background:var(--ok);color:#12210f;cursor:default}
-.main.warn{background:var(--warn);color:#2a1d05}
-.main.warn:hover:not(:disabled){background:#ECB64A;color:#2a1d05}
+/* Cartel grande: estado de la conexion con la Consola y su OBS-WebSocket (no es un boton) */
+.big{display:flex;align-items:center;justify-content:center;width:100%;min-height:44px;padding:6px 10px;border-radius:6px;
+  font:600 15px "Segoe UI",system-ui,sans-serif;background:var(--idle);color:var(--tx2);text-align:center;
+  transition:background .2s,color .2s;overflow:hidden;text-overflow:ellipsis}
+.big.ok{background:var(--ok);color:#12210f}
+.big.warn{background:var(--warn);color:#2a1d05}
+.big.err{background:var(--err);color:#2b0a09}
 .row{display:flex;gap:8px;align-items:center}
-.sec{flex:1;min-width:0;height:32px;font-size:12px;background:var(--idle);color:var(--tx);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:0 8px}
+.sec{width:100%;height:32px;font-size:12px;background:var(--idle);color:var(--tx);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:0 8px}
 .sec:hover:not(:disabled){background:var(--idleh)}
 .sec.ok{background:var(--ok);color:#12210f}
 .sec.ok:hover:not(:disabled){background:#6CC86C}
@@ -1172,7 +1330,8 @@ button:disabled{opacity:.4;cursor:not-allowed}
 .mini{flex-shrink:0;height:24px;padding:0 8px;font-size:11px;font-weight:400;background:transparent;color:var(--tx2);border:1px solid var(--bd)}
 .mini:hover:not(:disabled){color:var(--tx);background:var(--idle)}
 .mini.arm{color:#fff;background:var(--err);border-color:var(--err)}
-#hint,#detail{font:11px "Segoe UI",system-ui,sans-serif;color:var(--tx2);line-height:1.3;margin-top:-4px}
+.foot{justify-content:space-between;margin-top:2px}
+#hint,#detail{font:11px "Segoe UI",system-ui,sans-serif;color:var(--tx2);line-height:1.3;margin-top:-4px;text-align:center}
 #hint:empty,#detail:empty{display:none}
 .sec.sync:disabled{opacity:1;cursor:progress}
 .pts i{font-style:normal;opacity:0;animation:pt 1.2s infinite}
@@ -1184,18 +1343,19 @@ button:disabled{opacity:.4;cursor:not-allowed}
 <div class="wrap">
   <div class="status"><i class="dot" id="dot"></i><span id="st">Cargando</span><span id="key" title="Copiar clave"></span></div>
   <div id="route"></div>
-  <button class="main" id="pair" onclick="onPair()">Vincular</button>
+  <div class="big" id="big" role="status" aria-live="polite">Cargando…</div>
   <div id="hint"></div>
-  <div class="row">
-    <button class="sec" id="chk" onclick="onCheck()" disabled>Comprobar archivos</button>
+  <button class="sec" id="chk" onclick="onCheck()" disabled>Comprobar archivos</button>
+  <div id="detail"></div>
+  <div class="row foot">
+    <button class="mini" id="pair" onclick="onPair()" title="Abre la vinculación por 120 s (solo hace falta la primera vez)">Vincular</button>
     <button class="mini" id="rst" onclick="onRestart()" title="Reinicia el servidor de sync (pide confirmación)">Reiniciar servidor</button>
   </div>
-  <div id="detail"></div>
 </div>
 <script>
 const $=id=>document.getElementById(id);
 const post=p=>fetch("/api/ui/"+p,{method:"POST",headers:{"X-Panel":"1"},body:"{}"}).then(r=>r.json().catch(()=>({})));
-let fullKey="",last=null,armed=0,restarting=false,sawDown=false,restartAt=0;
+let fullKey="",last=null,armed=0,armedPair=0,restarting=false,sawDown=false,restartAt=0;
 function hace(s){
   if(s===null||s===undefined||s<0)return "";
   if(s<10)return "hace un momento";
@@ -1215,9 +1375,20 @@ $("key").onclick=()=>{
   const k=$("key"),t=k.textContent;
   copiar(fullKey).then(()=>{k.textContent="copiada";setTimeout(()=>k.textContent=t,1000)}).catch(()=>{});
 };
+// Vincular: solo la primera vez. Con la Consola ya conectada pide confirmar.
 function onPair(){
   if(!last)return;
-  if(last.vinculo==="no"||last.vinculo==="guardada"||(last.vinculo==="sin_respuesta"&&!last.verificando))post("open-pairing").then(tick).catch(()=>{});
+  if(last.vinculo==="ok"&&!armedPair){
+    armedPair=setTimeout(()=>{armedPair=0;pintarVincular()},4000);pintarVincular();return;
+  }
+  if(armedPair){clearTimeout(armedPair);armedPair=0}
+  post("open-pairing").then(tick).catch(()=>{});
+}
+function pintarVincular(){
+  const b=$("pair"),v=last&&last.vinculo;
+  b.className="mini"+(armedPair?" arm":"");
+  b.textContent=armedPair?"¿Seguro? Confirmar":"Vincular";
+  b.disabled=(v==="esperando");
 }
 function onCheck(){post("check-files").then(tick).catch(()=>{})}
 function disarm(){armed=0;pintarReiniciar()}
@@ -1236,7 +1407,7 @@ function pintarReiniciar(){
   b.textContent=restarting?"Reiniciando…":armed?"¿Seguro? Confirmar":"Reiniciar servidor";
 }
 function pintar(s){
-  const v=s.vinculo,a=s.archivos||{},peer=s.peer||"";
+  const v=s.vinculo,a=s.archivos||{},peer=s.peer||"",lat=s.latido||{},obs=s.obs||{};
   $("dot").className="dot on";
   $("st").textContent="Servidor activo";
   $("st").title=s.ip+":"+s.port;
@@ -1245,30 +1416,43 @@ function pintar(s){
   const route=s.path||"";
   $("route").textContent=route;$("route").title=route;
 
-  const m=$("pair");let hint="";
-  m.disabled=false;m.title="";
-  if(v==="ok"){
-    m.className="main ok";m.textContent="✓ Vinculado con "+peer;
-    m.title="Verificado en vivo: la Consola contesta";
+  // --- cartel grande: ¿la Consola esta conectada a su OBS-WebSocket?
+  const m=$("big");let hint="",cls="big",txt="",tip="";
+  const quien=(lat.consola?lat.consola+" · ":"")+peer;
+  if(v==="ok"&&lat.fresco&&obs.conectado===true){
+    cls="big ok";txt="✓ Conectado a OBS";
+    hint="Consola "+quien+(obs.host?" · OBS en "+obs.host:"");
+    tip="La Consola avisa cada pocos segundos que su OBS-WebSocket está activo";
+  }else if(v==="ok"&&lat.fresco){
+    cls="big warn";txt="Consola abierta, sin conexión a OBS";
+    hint="Consola "+quien+". Abrí OBS (con WebSocket activo): la Consola se conecta sola.";
+  }else if(v==="ok"&&lat.visto){
+    cls="big warn";txt="Consola en línea, sin señal de OBS";
+    hint="La Consola contesta pero dejó de avisar su estado "+hace(lat.hace_seg)+".";
+  }else if(v==="ok"){
+    cls="big ok";txt="✓ Vinculado con "+peer;
+    hint="Esta Consola es de una versión que no avisa el estado de OBS: actualizala para verlo acá.";
+    tip="Verificado en vivo: la Consola contesta";
   }else if(v==="esperando"){
-    m.className="main wait";m.textContent="Esperando a la consola… ("+s.ventana_restante+" s)";
+    cls="big";txt="Esperando a la Consola… ("+s.ventana_restante+" s)";
     hint="En la Consola: BUSCAR PCS y VINCULAR";
   }else if(v==="sin_respuesta"&&s.verificando){
-    m.className="main wait";m.textContent="Verificando "+peer+"…";
+    cls="big";txt="Verificando "+peer+"…";
   }else if(v==="sin_respuesta"){
-    m.className="main warn";m.textContent="Sin respuesta de "+peer;
-    m.title="Click para volver a vincular";
-    hint=(s.peer_error||"La Consola no contesta.")+" Click para volver a vincular.";
+    cls="big err";txt=lat.visto?"Sin señal de la Consola":"Sin respuesta de "+peer;
+    hint=(s.peer_error||"La Consola no contesta.")+" Si la clave cambió, usá Vincular (abajo).";
   }else if(v==="guardada"){
-    m.className="main";m.textContent="Vincular";
-    m.title="Abre la vinculación por 120 s";
-    hint="Consola recordada: "+peer+" (sin vincular ni sincronizar en esta sesión). Click para vincular.";
+    cls="big";txt="Esperando a la Consola…";
+    hint="Última Consola: "+peer+". Se conecta sola cuando abra el programa (Vincular solo la primera vez).";
   }else{
-    m.className="main";m.textContent="Vincular";
-    m.title="Abre la vinculación por 120 s";
+    cls="big";txt="Sin Consola vinculada";
+    hint="Tocá Vincular (abajo) y, en la Consola, BUSCAR PCS y VINCULAR.";
   }
+  if(v==="ok"&&s.ventana_restante>0)hint="Vinculación abierta ("+s.ventana_restante+" s): en la Consola, VINCULAR.";
+  m.className=cls;m.textContent=txt;m.title=tip;
   $("hint").textContent=hint;
 
+  // --- archivos
   const c=$("chk");let det="";
   const sy=s.sync||{};
   c.disabled=false;
@@ -1288,7 +1472,7 @@ function pintar(s){
   }else if(v!=="ok"){
     c.dataset.modo="";
     c.className="sec";c.disabled=true;c.textContent="Comprobar archivos";
-    c.title=(v==="sin_respuesta")?(s.verificando?"Verificando la Consola…":"La Consola no responde"):(v==="guardada"?"Todavía no vinculaste ni sincronizaste en esta sesión":"Primero vinculá");
+    c.title=(v==="sin_respuesta")?(s.verificando?"Verificando la Consola…":"La Consola no responde"):(v==="guardada"?"Todavía no hay señal de la Consola en esta sesión":"Primero vinculá");
   }else{
     c.dataset.modo="";
     c.title="Compara los archivos con la Consola (no copia ni borra nada)";
@@ -1306,11 +1490,13 @@ function pintar(s){
     }
   }
   $("detail").textContent=det;
+  pintarVincular();
   pintarReiniciar();
 }
 function sinConexion(){
   $("dot").className="dot";
   $("st").textContent=restarting?"Reiniciando…":"Sin conexión";
+  $("big").className="big err";$("big").textContent=restarting?"Reiniciando el servidor…":"Servidor de sync sin respuesta";
   $("pair").disabled=true;$("chk").disabled=true;
   $("hint").textContent="";$("detail").textContent="";
 }

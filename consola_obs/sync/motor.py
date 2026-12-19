@@ -77,6 +77,20 @@ class Cliente:
         estado, _h, cuerpo = self._pedir("GET", "/ping")
         return json.loads(cuerpo.decode("utf-8")).get("ok") is True
 
+    def latido(self, cuerpo, timeout=4):
+        """POST /heartbeat: avisa a la otra PC el estado de esta Consola (OBS,
+        archivos). Devuelve su respuesta {"ok":..., "comprobar":...}; lanza
+        ErrorSync si no contesta o rechaza la clave."""
+        datos = json.dumps(cuerpo or {}).encode("utf-8")
+        _e, _h, resp = self._pedir("POST", "/heartbeat", cuerpo=datos,
+                                   headers={"Content-Type": "application/json"},
+                                   timeout=timeout)
+        try:
+            r = json.loads(resp.decode("utf-8"))
+            return r if isinstance(r, dict) else {}
+        except Exception:
+            return {}
+
     def info(self):
         """{"root":..., "archivos":...} del otro lado (None si su versión
         no lo trae). Nunca lanza nada útil: devuelve None si falla."""
