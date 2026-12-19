@@ -147,7 +147,7 @@ def test_mas_abre_menu_sin_iconos_y_crea_directo(entorno, monkeypatch):
             capturado.setdefault("items", []).append((svg, texto, comando))
 
     from consola_obs.ui import menu_moderno
-    monkeypatch.setattr(menu_moderno, "abrir", lambda ev, construir: construir(_Menu()))
+    monkeypatch.setattr(menu_moderno, "abrir", lambda ev, construir, **_k: construir(_Menu()))
     botones = _buscar(ventana, lambda w: isinstance(w, tk.Button) and hasattr(w, "_img"))
     botones[0].invoke()   # "+"
     _bombear(raiz)
@@ -209,3 +209,123 @@ def test_el_sondeo_refleja_cambios_hechos_en_obs(entorno):
         time.sleep(0.03)
     slider = _buscar(ventana, lambda w: isinstance(w, _SliderOBS))[0]
     assert slider.get() == pytest.approx(8.0)
+
+
+# ----------------------------------------------------------- pulido visual (márgenes, fuente, perilla, menú)
+def _caja(w):
+    return (w.winfo_rootx(), w.winfo_rooty(),
+            w.winfo_rootx() + w.winfo_width(), w.winfo_rooty() + w.winfo_height())
+
+
+def test_margenes_generosos_y_filas_alineadas(entorno):
+    raiz, _obs = entorno
+    ventana = _abrir(raiz)
+    raiz.update()
+    vx0, vy0 = ventana.winfo_rootx(), ventana.winfo_rooty()
+    vx1, vy1 = vx0 + ventana.winfo_width(), vy0 + ventana.winfo_height()
+    minimo = filtros._px(16)
+    botones = _buscar(ventana, lambda w: isinstance(w, tk.Button))
+    mas = next(b for b in botones if hasattr(b, "_img"))                 # "+"
+    cerrar = next(b for b in botones if b.cget("text") == "Cerrar")
+    por_defecto = next(b for b in botones if b.cget("text") == "Por defecto")
+    # nada pegado a los bordes de la ventana
+    assert _caja(mas)[0] - vx0 >= minimo
+    assert vx1 - _caja(cerrar)[2] >= minimo
+    assert vy1 - _caja(cerrar)[3] >= minimo
+    assert vy1 - _caja(mas)[3] >= minimo
+    # la botonera de la lista y Por defecto/Cerrar están en la misma fila
+    assert abs(_caja(mas)[1] + _caja(mas)[3] - _caja(cerrar)[1] - _caja(cerrar)[3]) <= 2
+    assert abs(_caja(por_defecto)[1] - _caja(cerrar)[1]) <= 2
+    # botones de la lista chicos como los de OBS
+    assert mas.winfo_height() <= filtros._px(30)
+
+
+def test_filas_de_la_lista_bajas_y_ajustes_alineados_con_la_lista(entorno):
+    raiz, _obs = entorno
+    ventana = _abrir(raiz)
+    raiz.update()
+    ojos = _buscar(ventana, lambda w: isinstance(w, tk.Label) and hasattr(w, "_img"))
+    fila = ojos[0].master
+    assert fila.winfo_height() <= filtros._px(34)          # antes ~44 px
+    # el primer ajuste (Relación) no arranca más arriba que la lista
+    lista_arriba = fila.master.master.master.winfo_rooty()  # marco de la lista
+    sliders = _buscar(ventana, lambda w: isinstance(w, filtros._SliderOBS))
+    assert sliders[0].winfo_rooty() >= lista_arriba
+
+
+def test_la_ventana_usa_la_tipografia_de_obs(monkeypatch):
+    monkeypatch.setattr(E, "_familias_disponibles", {"Open Sans", "Segoe UI"}, raising=False)
+    monkeypatch.setattr(E, "FUENTE_UI", "Segoe UI", raising=False)
+    assert filtros._f(10) == ("Open Sans", 10)
+    assert filtros._f(9, "bold") == ("Open Sans", 9, "bold")
+    monkeypatch.setattr(E, "_familias_disponibles", {"Segoe UI"}, raising=False)
+    assert filtros._f(10)[0] == "Segoe UI"            # sin Open Sans: la de la app
+
+
+def test_perilla_del_slider_suave_y_con_forma_de_pildora(entorno):
+    raiz, _obs = entorno
+    pytest.importorskip("PIL")
+    ancho, alto, x = 300, 28, 150
+    img = filtros._dibujar_slider_pil(ancho, alto, x, 10, 20, 12, 4)
+    assert img is not None and img.size == (ancho, alto)
+    cy = alto // 2
+    assert img.getpixel((x, cy)) == (255, 255, 255, 255)           # centro de la perilla
+    assert img.getpixel((x - 9, cy))[:3] == (255, 255, 255)        # extremos de la píldora
+    assert img.getpixel((40, cy))[:3] != (255, 255, 255)           # tramo azul, no blanco
+    assert img.getpixel((x + 40, cy))[:3] != (255, 255, 255)       # tramo vacío
+    assert img.getpixel((x, cy - 10))[3] == 0                      # arriba de la perilla: transparente
+    assert img.getpixel((x - 9, cy - 5))[3] < 128                  # esquina redondeada (no rectángulo)
+    assert filtros._imagen_slider(ancho, alto, x, 10, 20, 12, 4) is not None
+
+
+def test_slider_dibuja_con_imagen(entorno):
+    raiz, _obs = entorno
+    pytest.importorskip("PIL")
+    ventana = _abrir(raiz)
+    sliders = _buscar(ventana, lambda w: isinstance(w, filtros._SliderOBS))
+    assert all(s._foto is not None for s in sliders)
+    assert all(s.find_all() and s.type(s.find_all()[0]) == "image" for s in sliders)
+
+
+def test_posicion_del_menu_junto_al_boton_sin_taparlo():
+    from consola_obs.ui.menu_moderno import posicion_junto_a
+    ancla = (20, 400, 50, 430)       # botón "+" abajo a la izquierda
+    # entra en todos lados: a la derecha del botón, borde de arriba alineado
+    assert posicion_junto_a(ancla, 200, 250, 1920, 1080) == (52, 400)
+    # no entra hacia abajo (barra de tareas): crece hacia arriba, sin cubrir el botón
+    x, y = posicion_junto_a(ancla, 200, 250, 1920, 520)
+    assert x == 52 and y == 430 - 250 and y + 250 <= 430
+    # no entra a la derecha: se abre a la izquierda
+    x, y = posicion_junto_a((1700, 100, 1730, 130), 200, 250, 1800, 1080)
+    assert x == 1700 - 200 - 2 and y == 100
+    # nunca queda fuera de la pantalla por arriba/izquierda
+    assert posicion_junto_a((0, 0, 10, 10), 300, 2000, 400, 300)[1] == 0
+
+
+def test_menu_compacto_poco_interlineado_y_sin_hueco_de_icono(entorno):
+    raiz, _obs = entorno
+    from types import SimpleNamespace
+    from consola_obs.ui import menu_moderno
+
+    def _construir(m):
+        m.item(None, "Compresor", None, lambda: None)
+        m.item(None, "Ganancia", None, lambda: None)
+
+    ubic = SimpleNamespace(x_root=300, y_root=200)
+    menu_moderno.abrir(ubic, _construir, compacto=True, ancla=(250, 200, 300, 230))
+    _bombear(raiz)
+    compacto = menu_moderno._estado["menu"]
+    filas = _buscar(compacto.popup, lambda w: isinstance(w, tk.Label))
+    assert len(filas) == 2
+    assert all(not str(f.cget("image")) for f in filas)          # sin icono vacío
+    assert all(int(f.cget("pady")) <= 2 for f in filas)
+    assert compacto.popup.winfo_x() >= 300                       # a la derecha del botón
+    alto_compacto = compacto.popup.winfo_reqheight()
+    menu_moderno.cerrar()
+    menu_moderno.abrir(ubic, _construir)                         # menú normal: igual que antes
+    _bombear(raiz)
+    normal = menu_moderno._estado["menu"]
+    filas = _buscar(normal.popup, lambda w: isinstance(w, tk.Label))
+    assert all(int(f.cget("pady")) == 5 for f in filas)
+    assert normal.popup.winfo_reqheight() > alto_compacto
+    menu_moderno.cerrar()

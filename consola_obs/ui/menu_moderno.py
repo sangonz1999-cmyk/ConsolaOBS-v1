@@ -38,6 +38,7 @@ COLOR_TEXTO = "white"
 COLOR_TEXTO_APAGADO = "#6f7d99"
 ANCHO_MINIMO = 214
 ANCHO_MINIMO_FLYOUT = 150
+ANCHO_MINIMO_COMPACTO = 180
 LADO_ICONO = 16
 # Animación del flyout: duración total y pausa entre cuadros.
 DURACION_FLYOUT_S = 0.16
@@ -147,6 +148,8 @@ class _PanelModerno(_Base):
     """Contenido de un popup (el principal o un flyout): filas,
     separadores, colores y bloques de widgets."""
 
+    compacto = False
+
     def __init__(self, popup, cuerpo, raiz):
         self.popup = popup
         self.cuerpo = cuerpo
@@ -182,7 +185,10 @@ class _PanelModerno(_Base):
     # -- filas --------------------------------------------------------
     def _fila(self, svg, texto, respaldo, comando, deshabilitado, foto,
               flecha, llenar):
-        foto_, real = _icono(svg, foto)
+        if self.compacto and not svg and foto is None:
+            foto_, real = None, True      # sin icono: el texto arranca pegado al borde
+        else:
+            foto_, real = _icono(svg, foto)
         texto_fila = texto if real else (respaldo or texto)
         fila = tk.Frame(self.cuerpo, bg=COLOR_FONDO)
         fila.pack(fill="x")
@@ -196,8 +202,13 @@ class _PanelModerno(_Base):
                              font=(E.FUENTE_UI, 11), padx=10, cursor=cursor)
             marca.pack(side="right")
             hijos.append(marca)
-        base = dict(bg=COLOR_FONDO, fg=fg, font=(E.FUENTE_UI, 9), anchor="w",
-                    padx=10, pady=5, cursor=cursor)
+        if self.compacto:
+            # Menús densos (p. ej. tipos de filtro): poco interlineado.
+            base = dict(bg=COLOR_FONDO, fg=fg, font=(E.FUENTE_UI, 10), anchor="w",
+                        padx=14, pady=1, cursor=cursor)
+        else:
+            base = dict(bg=COLOR_FONDO, fg=fg, font=(E.FUENTE_UI, 9), anchor="w",
+                        padx=10, pady=5, cursor=cursor)
         if foto_ is None:
             etiqueta = tk.Label(fila, text=texto_fila, **base)
         else:
@@ -362,10 +373,25 @@ class _Flyout(_PanelModerno):
             pass
 
 
+def posicion_junto_a(ancla, ancho, alto, pantalla_w, pantalla_h, hueco=2, margen_abajo=48):
+    """Esquina (x, y) de un menú que se abre AL COSTADO de un botón sin
+    taparlo: a la derecha del botón (a la izquierda si no entra) y alineado
+    con su borde de arriba; si no entra hacia abajo, crece hacia arriba
+    alineado con su borde de abajo. Pura (se prueba sin pantalla)."""
+    x0, y0, x1, y1 = ancla
+    x = x1 + hueco
+    if x + ancho > pantalla_w - 4:
+        x = x0 - ancho - hueco
+    y = y0
+    if y + alto > pantalla_h - margen_abajo:
+        y = y1 - alto
+    return max(0, x), max(0, y)
+
+
 class MenuModerno(_PanelModerno):
     """Popup principal (Toplevel sin bordes)."""
 
-    def __init__(self, x_root, y_root):
+    def __init__(self, x_root, y_root, compacto=False, ancla=None):
         popup = tk.Toplevel(E.ventana)
         popup.withdraw()
         popup.overrideredirect(True)
@@ -377,9 +403,12 @@ class MenuModerno(_PanelModerno):
         cuerpo = tk.Frame(popup, bg=COLOR_FONDO)
         cuerpo.pack(padx=1, pady=1)
         # Ancho mínimo parejo para todos los menús.
-        tk.Frame(cuerpo, width=ANCHO_MINIMO, height=1, bg=COLOR_FONDO).pack()
+        tk.Frame(cuerpo, width=(ANCHO_MINIMO_COMPACTO if compacto else ANCHO_MINIMO),
+                 height=1, bg=COLOR_FONDO).pack()
         super().__init__(popup, cuerpo, self)
         self._pos = (x_root, y_root)
+        self.compacto = bool(compacto)
+        self._ancla = ancla          # (x0, y0, x1, y1) del widget que lo abrió
         self._cerrado = False
         self._flyout = None
         self._pendiente = None
@@ -481,8 +510,12 @@ class MenuModerno(_PanelModerno):
         popup = self.popup
         popup.update_idletasks()
         ancho, alto = popup.winfo_reqwidth(), popup.winfo_reqheight()
-        x = max(0, min(self._pos[0], popup.winfo_screenwidth() - ancho - 4))
-        y = max(0, min(self._pos[1], popup.winfo_screenheight() - alto - 48))
+        pantalla_w, pantalla_h = popup.winfo_screenwidth(), popup.winfo_screenheight()
+        if self._ancla:
+            x, y = posicion_junto_a(self._ancla, ancho, alto, pantalla_w, pantalla_h)
+        else:
+            x = max(0, min(self._pos[0], pantalla_w - ancho - 4))
+            y = max(0, min(self._pos[1], pantalla_h - alto - 48))
         popup.geometry(f"+{x}+{y}")
 
     def mostrar(self):
@@ -586,15 +619,16 @@ def _abrir_clasico(x, y, construir):
 # Punto de entrada
 # ---------------------------------------------------------------------
 
-def abrir(event, construir):
+def abrir(event, construir, compacto=False, ancla=None):
     """Abre el menú en la posición del evento. construir(m) arma las
-    filas. Devuelve True si salió el popup moderno, False si se usó el
-    respaldo clásico."""
+    filas. compacto=True: filas con poco interlineado; ancla=(x0, y0, x1,
+    y1): el menú se pega al costado de ese botón sin taparlo. Devuelve
+    True si salió el popup moderno, False si se usó el respaldo clásico."""
     cerrar()
     x, y = event.x_root, event.y_root
     menu = None
     try:
-        menu = MenuModerno(x, y)
+        menu = MenuModerno(x, y, compacto=compacto, ancla=ancla)
         construir(menu)
         menu.mostrar()
         return True

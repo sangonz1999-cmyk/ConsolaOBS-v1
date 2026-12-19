@@ -323,7 +323,37 @@ OBS_TEXTO_TENUE = "#9aa3bd"
 OBS_PISTA = "#3b4056"
 OBS_AZUL = "#4a6fe3"
 OBS_CAJA = "#2f3347"
-ANCHO_ETIQUETA_AJUSTE = 150
+ANCHO_ETIQUETA_AJUSTE = 180
+
+
+def _escala():
+    """Escala de pantalla respecto de 96 ppp (1.0 a 100 %). Los márgenes y
+    tamaños de esta ventana se multiplican por esto, igual que en OBS."""
+    try:
+        return max(1.0, min(2.5, E.ventana.winfo_fpixels("1i") / 96.0))
+    except Exception:
+        return 1.0
+
+
+def _px(n):
+    return int(round(n * _escala()))
+
+
+def _familia_obs():
+    """Tipografía de OBS (Open Sans) si está disponible; si no, la de la app."""
+    try:
+        from consola_obs.ui import ventana as mod_ui_ventana
+        familia = mod_ui_ventana._resolver_familia_tipografia("Tipografia de obs")
+        if familia:
+            return familia
+    except Exception:
+        pass
+    return E.FUENTE_UI
+
+
+def _f(tam=10, *estilo):
+    """Fuente (familia, tamaño, estilo) de esta ventana: la misma que usa OBS."""
+    return (_familia_obs(), tam) + tuple(estilo)
 
 
 def _decimales_de_paso(paso):
@@ -359,7 +389,7 @@ def _hover(widget, normal, resaltado):
     widget.bind("<Leave>", lambda _e: widget.config(bg=normal), "+")
 
 
-def _boton_icono(padre, imagen, comando, texto_alt, ancho=34, alto=30):
+def _boton_icono(padre, imagen, comando, texto_alt, ancho=30, alto=28):
     """Botón cuadrado con el icono chico y centrado: queda mucho aire
     alrededor, como los botones de la lista de filtros de OBS."""
     if imagen is not None:
@@ -372,7 +402,7 @@ def _boton_icono(padre, imagen, comando, texto_alt, ancho=34, alto=30):
                       bg=OBS_BOTON, fg=OBS_TEXTO, activebackground=OBS_BOTON_HOVER,
                       activeforeground=OBS_TEXTO, relief="flat", bd=0,
                       highlightthickness=0, takefocus=0, cursor="hand2",
-                      font=(E.FUENTE_UI, 10))
+                      font=_f(10))
     _hover(b, OBS_BOTON, OBS_BOTON_HOVER)
     return b
 
@@ -381,9 +411,47 @@ def _boton_texto(padre, texto, comando):
     b = tk.Button(padre, text=texto, command=comando, bg=OBS_BOTON, fg=OBS_TEXTO,
                   activebackground=OBS_BOTON_HOVER, activeforeground=OBS_TEXTO,
                   relief="flat", bd=0, highlightthickness=0, takefocus=0,
-                  padx=20, pady=7, cursor="hand2", font=(E.FUENTE_UI, 9))
+                  padx=_px(18), pady=_px(4), cursor="hand2", font=_f(10))
     _hover(b, OBS_BOTON, OBS_BOTON_HOVER)
     return b
+
+
+def _rgb(color):
+    c = color.lstrip("#")
+    return tuple(int(c[i:i + 2], 16) for i in (0, 2, 4))
+
+
+def _imagen_slider(ancho, alto, x, margen, perilla_w, perilla_h, pista):
+    """Igual que _dibujar_slider_pil pero como PhotoImage de Tk (None si
+    no hay Pillow)."""
+    try:
+        from PIL import ImageTk
+        img = _dibujar_slider_pil(ancho, alto, x, margen, perilla_w, perilla_h, pista)
+        return ImageTk.PhotoImage(img) if img is not None else None
+    except Exception:
+        return None
+
+
+def _dibujar_slider_pil(ancho, alto, x, margen, perilla_w, perilla_h, pista):
+    """Pista + tramo azul + perilla blanca en forma de píldora, dibujados
+    a 4x y reducidos (bordes suaves, como OBS). None si no hay Pillow."""
+    try:
+        from PIL import Image, ImageDraw
+        S = 4
+        img = Image.new("RGBA", (ancho * S, alto * S), (0, 0, 0, 0))
+        d = ImageDraw.Draw(img)
+        cy = alto * S / 2
+        h = pista * S / 2
+        x0, x1 = margen * S, (ancho - margen) * S
+        d.rounded_rectangle((x0, cy - h, x1, cy + h), radius=h, fill=_rgb(OBS_PISTA) + (255,))
+        d.rounded_rectangle((x0, cy - h, max(x * S, x0 + 1), cy + h), radius=h,
+                            fill=_rgb(OBS_AZUL) + (255,))
+        pw, ph = perilla_w * S / 2, perilla_h * S / 2
+        d.rounded_rectangle((x * S - pw, cy - ph, x * S + pw, cy + ph), radius=ph,
+                            fill=(255, 255, 255, 255))
+        return img.resize((ancho, alto), Image.LANCZOS)
+    except Exception:
+        return None
 
 
 class _SliderOBS(tk.Canvas):
@@ -391,9 +459,12 @@ class _SliderOBS(tk.Canvas):
     redondeada. 'comando(valor)' se llama sólo cuando el USUARIO la
     mueve; set() actualiza sin avisar (para cambios que vienen de OBS)."""
     RADIO = 10
+    PERILLA = (20, 12)      # ancho x alto de la perilla (a 100 % de escala)
 
     def __init__(self, padre, minimo, maximo, paso, valor, bg=OBS_BG):
-        super().__init__(padre, height=26, bg=bg, highlightthickness=0, bd=0, cursor="hand2")
+        super().__init__(padre, height=_px(28), bg=bg, highlightthickness=0, bd=0, cursor="hand2")
+        self.RADIO = _px(self.PERILLA[0]) // 2
+        self._foto = None
         self.minimo, self.maximo, self.paso = float(minimo), float(maximo), float(paso)
         self._valor = _ajustar_a_paso(valor, self.minimo, self.maximo, self.paso)
         self.comando = None
@@ -428,11 +499,21 @@ class _SliderOBS(tk.Canvas):
         ancho = self.winfo_width()
         if ancho <= 2 * self.RADIO:
             return
-        cy = (self.winfo_height() or 26) / 2
+        alto = self.winfo_height() or _px(28)
         x = self._x_de_valor(self._valor)
-        self.create_line(self.RADIO, cy, ancho - self.RADIO, cy, fill=OBS_PISTA, width=4, capstyle="round")
-        self.create_line(self.RADIO, cy, x, cy, fill=OBS_AZUL, width=4, capstyle="round")
-        self.create_line(x - 4, cy, x + 4, cy, fill="#ffffff", width=12, capstyle="round")
+        foto = _imagen_slider(ancho, alto, x, self.RADIO, _px(self.PERILLA[0]), _px(self.PERILLA[1]),
+                              max(2, _px(4)))
+        if foto is not None:
+            self._foto = foto
+            self.create_image(0, 0, image=foto, anchor="nw")
+            return
+        # Sin Pillow: el mismo dibujo con formas de Tk (sin suavizado).
+        cy = alto / 2
+        pista = max(2, _px(4))
+        pw, ph = _px(self.PERILLA[0]) / 2, _px(self.PERILLA[1]) / 2
+        self.create_line(self.RADIO, cy, ancho - self.RADIO, cy, fill=OBS_PISTA, width=pista, capstyle="round")
+        self.create_line(self.RADIO, cy, x, cy, fill=OBS_AZUL, width=pista, capstyle="round")
+        self.create_line(x - pw + ph, cy, x + pw - ph, cy, fill="#ffffff", width=ph * 2, capstyle="round")
 
     def _presionar(self, evento):
         if self.al_presionar:
@@ -465,16 +546,24 @@ class _CajaNumerica(tk.Frame):
         self._valor = _ajustar_a_paso(valor, self.minimo, self.maximo, self.paso)
         self.var = tk.StringVar(value=_formatear_valor(self._valor, self.decimales, sufijo))
         self.entrada = tk.Entry(
-            self, textvariable=self.var, width=9, bg=OBS_CAJA, fg=OBS_TEXTO,
+            self, textvariable=self.var, width=8, bg=OBS_CAJA, fg=OBS_TEXTO,
             insertbackground=OBS_TEXTO, relief="flat", bd=0, highlightthickness=0,
-            font=(E.FUENTE_UI, 10), justify="left")
-        self.entrada.pack(side="left", padx=(10, 4), pady=8)
+            font=_f(10), justify="left")
+        self.entrada.pack(side="left", padx=(_px(10), _px(4)), pady=_px(5))
         flechas = tk.Frame(self, bg=OBS_CAJA)
-        flechas.pack(side="right", fill="y", padx=(0, 2))
-        for sentido, puntos in ((1, (6, 10, 11, 5, 16, 10)), (-1, (6, 5, 11, 10, 16, 5))):
-            c = tk.Canvas(flechas, width=22, height=16, bg=OBS_CAJA, highlightthickness=0, cursor="hand2")
+        flechas.pack(side="right", fill="y", padx=(0, _px(3)))
+        self._flechas = []
+        for sentido, archivo, puntos in ((1, "up.svg", (5, 8, 9, 4, 13, 8)),
+                                         (-1, "down.svg", (5, 4, 9, 8, 13, 4))):
+            c = tk.Canvas(flechas, width=_px(20), height=_px(15), bg=OBS_CAJA,
+                          highlightthickness=0, cursor="hand2")
             c.pack(side="top", fill="y", expand=True)
-            c.create_line(*puntos, fill=OBS_TEXTO, width=2)
+            img = _icono_svg(archivo, _px(9), OBS_TEXTO)
+            if img is not None:
+                self._flechas.append(img)
+                c.create_image(_px(10), _px(7), image=img)
+            else:
+                c.create_line(*puntos, fill=OBS_TEXTO, width=2)
             c.bind("<Button-1>", lambda _e, s=sentido: self._paso(s))
         self.entrada.bind("<Return>", self._confirmar)
         self.entrada.bind("<FocusOut>", self._confirmar)
@@ -619,9 +708,12 @@ def _mostrar_menu_tipos_filtro(nombre_fuente, ancla, al_crear=None):
 
     from types import SimpleNamespace
     from consola_obs.ui import menu_moderno
-    ubicacion = SimpleNamespace(x_root=ancla.winfo_rootx(),
-                                y_root=ancla.winfo_rooty() + ancla.winfo_height())
-    menu_moderno.abrir(ubicacion, _construir)
+    x0, y0 = ancla.winfo_rootx(), ancla.winfo_rooty()
+    x1, y1 = x0 + ancla.winfo_width(), y0 + ancla.winfo_height()
+    ubicacion = SimpleNamespace(x_root=x1, y_root=y0)
+    # Compacto (poco interlineado, como el menú de OBS) y pegado al costado
+    # del botón: nunca lo tapa (si no entra abajo, crece hacia arriba).
+    menu_moderno.abrir(ubicacion, _construir, compacto=True, ancla=(x0, y0, x1, y1))
 
 
 def abrir_filtros(nombre):
@@ -645,8 +737,8 @@ def abrir_filtros(nombre):
     ventana = tk.Toplevel(E.ventana)
     ventana.title(f"Filtros para '{nombre}'")
     ventana.configure(bg=OBS_BG)
-    ventana.geometry("780x460")
-    ventana.minsize(700, 400)
+    ventana.geometry(f"{_px(900)}x{_px(500)}")
+    ventana.minsize(_px(780), _px(420))
     try:
         ventana.transient(E.ventana)
     except Exception:
@@ -664,32 +756,40 @@ def abrir_filtros(nombre):
             estado["_iconos"][clave] = _icono_svg(archivo, lado, color)
         return estado["_iconos"][clave]
 
-    # Un solo margen (10 px) alrededor de todo y entre las dos columnas.
+    # Rejilla de 2 columnas x 3 filas con márgenes generosos (como OBS):
+    #   fila 0: título "Filtros de audio" (la derecha queda vacía para que
+    #           la lista y los ajustes empiecen a la misma altura)
+    #   fila 1: lista de filtros | ajustes del filtro elegido
+    #   fila 2: + borrar subir bajar | Por defecto ... Cerrar (misma altura)
+    margen = _px(18)
     raiz = tk.Frame(ventana, bg=OBS_BG)
-    raiz.pack(fill="both", expand=True, padx=10, pady=10)
+    raiz.pack(fill="both", expand=True, padx=margen, pady=(_px(14), margen))
+    raiz.grid_columnconfigure(0, minsize=_px(262))
+    raiz.grid_columnconfigure(1, weight=1)
+    raiz.grid_rowconfigure(1, weight=1)
 
-    panel_izq = tk.Frame(raiz, bg=OBS_BG, width=250)
-    panel_izq.pack(side="left", fill="y")
-    panel_izq.pack_propagate(False)
+    cabecera = tk.Frame(raiz, bg=OBS_BG, height=_px(26))
+    cabecera.grid(row=0, column=0, sticky="ew")
+    cabecera.pack_propagate(False)
+    tk.Label(cabecera, text="Filtros de audio", bg=OBS_BG, fg=OBS_TEXTO,
+             font=_f(10), anchor="w").pack(side="left", anchor="s", pady=(0, _px(4)))
 
-    panel_der = tk.Frame(raiz, bg=OBS_BG)
-    panel_der.pack(side="left", fill="both", expand=True, padx=(10, 0))
-
-    # --- Derecha, abajo: Por defecto (izq) y Cerrar (der) ---
-    pie = tk.Frame(panel_der, bg=OBS_BG)
-    pie.pack(side="bottom", fill="x", pady=(10, 0))
-    cuerpo_der = tk.Frame(panel_der, bg=OBS_BG)
-    cuerpo_der.pack(side="top", fill="both", expand=True)
-
-    # --- Izquierda: título + lista + botones ---
-    tk.Label(panel_izq, text="Filtros de audio", bg=OBS_BG, fg=OBS_TEXTO,
-             font=(E.FUENTE_UI, 9), anchor="w").pack(fill="x", pady=(0, 6))
-
-    barra = tk.Frame(panel_izq, bg=OBS_BG)
-    barra.pack(side="bottom", fill="x", pady=(10, 0))
-
+    panel_izq = tk.Frame(raiz, bg=OBS_BG)
+    panel_izq.grid(row=1, column=0, sticky="nsew")
     marco_lista = tk.Frame(panel_izq, bg=OBS_PANEL)
-    marco_lista.pack(side="top", fill="both", expand=True)
+    marco_lista.pack(fill="both", expand=True)
+
+    cuerpo_der = tk.Frame(raiz, bg=OBS_BG)
+    cuerpo_der.grid(row=1, column=1, sticky="nsew", padx=(margen, 0))
+
+    # --- Fila de abajo: la misma altura a los dos lados ---
+    alto_fila = _px(32)
+    barra = tk.Frame(raiz, bg=OBS_BG, height=alto_fila)
+    barra.grid(row=2, column=0, sticky="ew", pady=(_px(10), 0))
+    barra.pack_propagate(False)
+    pie = tk.Frame(raiz, bg=OBS_BG, height=alto_fila)
+    pie.grid(row=2, column=1, sticky="ew", padx=(margen, 0), pady=(_px(10), 0))
+    pie.pack_propagate(False)
 
     canvas_lista = tk.Canvas(marco_lista, bg=OBS_PANEL, highlightthickness=0)
     interior_lista = tk.Frame(canvas_lista, bg=OBS_PANEL)
@@ -757,12 +857,16 @@ def abrir_filtros(nombre):
             refrescar()
         _mostrar_menu_tipos_filtro(nombre, ancla, al_crear=_al_crear)
 
-    btn_agregar = _boton_icono(barra, _icono("agregar.svg", 15), lambda: _agregar(btn_agregar), "+")
-    btn_agregar.pack(side="left", padx=(0, 6))
+    lado_icono = _px(14)
+    ancho_b, alto_b = _px(30), _px(28)
+    btn_agregar = _boton_icono(barra, _icono("agregar.svg", lado_icono),
+                               lambda: _agregar(btn_agregar), "+", ancho_b, alto_b)
+    btn_agregar.pack(side="left", padx=(0, _px(4)))
     for archivo, comando, alt in (("trash.svg", _eliminar_seleccionado, "-"),
                                   ("up.svg", lambda: _mover_filtro(-1), "Arriba"),
                                   ("down.svg", lambda: _mover_filtro(1), "Abajo")):
-        _boton_icono(barra, _icono(archivo, 15), comando, alt).pack(side="left", padx=(0, 6))
+        _boton_icono(barra, _icono(archivo, lado_icono), comando, alt,
+                     ancho_b, alto_b).pack(side="left", padx=(0, _px(4)))
 
     # --- Derecha: editor embebido (sin títulos extra) ---
     def _limpiar_editor():
@@ -781,7 +885,7 @@ def abrir_filtros(nombre):
         _limpiar_editor()
         if not nombre_filtro:
             tk.Label(cuerpo_der, text="Seleccioná un filtro para ver sus ajustes.",
-                     bg=OBS_BG, fg=OBS_TEXTO_TENUE, font=(E.FUENTE_UI, 10)).pack(anchor="w", pady=20, padx=4)
+                     bg=OBS_BG, fg=OBS_TEXTO_TENUE, font=_f(10)).pack(anchor="w", pady=20, padx=4)
             return
         _construir_editor_ajustes_en_frame(cuerpo_der, nombre, nombre_filtro, ventana, estado)
 
@@ -799,7 +903,7 @@ def abrir_filtros(nombre):
         seleccionado = estado.get("seleccionado")
         if not estado["filtros"]:
             tk.Label(interior_lista, text="No hay filtros en esta fuente.", bg=OBS_PANEL,
-                     fg=OBS_TEXTO_TENUE, font=(E.FUENTE_UI, 9), anchor="w",
+                     fg=OBS_TEXTO_TENUE, font=_f(10), anchor="w",
                      padx=10, pady=10).pack(fill="x")
             return
         for orden, filtro in enumerate(estado["filtros"]):
@@ -809,18 +913,18 @@ def abrir_filtros(nombre):
             fondo = OBS_SEL if es_sel else OBS_PANEL
             fila = tk.Frame(interior_lista, bg=fondo, highlightthickness=1,
                             highlightbackground=(OBS_SEL_BORDE if es_sel else OBS_PANEL))
-            fila.pack(fill="x", padx=6, pady=(6 if orden == 0 else 2, 0))
-            img = _icono("visible.svg" if habilitado else "invisible.svg", 16,
+            fila.pack(fill="x", padx=_px(4), pady=(_px(4) if orden == 0 else _px(1), 0))
+            img = _icono("visible.svg" if habilitado else "invisible.svg", _px(16),
                          OBS_TEXTO if habilitado else OBS_TEXTO_TENUE)
             if img is not None:
-                ojo = tk.Label(fila, image=img, bg=fondo, cursor="hand2", padx=11, pady=9)
+                ojo = tk.Label(fila, image=img, bg=fondo, cursor="hand2", padx=_px(9), pady=_px(5))
                 ojo._img = img
             else:
                 ojo = tk.Label(fila, text=("O" if habilitado else "-"), bg=fondo, fg=OBS_TEXTO,
-                               cursor="hand2", padx=11, pady=9)
+                               cursor="hand2", padx=_px(9), pady=_px(5))
             ojo.pack(side="left")
             lbl = tk.Label(fila, text=nf, bg=fondo, fg=(OBS_TEXTO if habilitado else OBS_TEXTO_TENUE),
-                           font=(E.FUENTE_UI, 10), anchor="w", padx=4, pady=9)
+                           font=_f(10), anchor="w", padx=_px(4), pady=_px(5))
             lbl.pack(side="left", fill="x", expand=True)
             for w in (fila, lbl):
                 w.bind("<Button-1>", lambda e, n=nf: _seleccionar(n))
@@ -968,13 +1072,13 @@ def _construir_editor_ajustes_en_frame(contenedor, nombre_fuente, nombre_filtro,
 
     def _fila_base(clave, etiqueta_texto):
         fila = tk.Frame(marco_campos, bg=OBS_BG)
-        fila.pack(fill="x", pady=(0, 10))
-        fila.grid_columnconfigure(0, minsize=ANCHO_ETIQUETA_AJUSTE)
+        fila.pack(fill="x", pady=(0, _px(12)))
+        fila.grid_columnconfigure(0, minsize=_px(ANCHO_ETIQUETA_AJUSTE))
         fila.grid_columnconfigure(1, weight=1)
         filas_por_clave[clave] = fila
         tk.Label(
-            fila, text=etiqueta_texto, bg=OBS_BG, fg=OBS_TEXTO, font=(E.FUENTE_UI, 9),
-            anchor="e", justify="right", wraplength=ANCHO_ETIQUETA_AJUSTE - 8
+            fila, text=etiqueta_texto, bg=OBS_BG, fg=OBS_TEXTO, font=_f(10),
+            anchor="e", justify="right", wraplength=_px(ANCHO_ETIQUETA_AJUSTE) - 8
         ).grid(row=0, column=0, sticky="e", padx=(0, 10))
         return fila
 
@@ -1040,7 +1144,7 @@ def _construir_editor_ajustes_en_frame(contenedor, nombre_fuente, nombre_filtro,
         entrada = tk.Entry(
             fila, textvariable=var_txt, bg=OBS_CAJA, fg=OBS_TEXTO,
             insertbackground=OBS_TEXTO, relief="flat", bd=0, highlightthickness=0,
-            font=(E.FUENTE_UI, 9), state="readonly", readonlybackground=OBS_CAJA
+            font=_f(10), state="readonly", readonlybackground=OBS_CAJA
         )
         entrada.grid(row=0, column=1, sticky="ew", ipady=7)
 
@@ -1129,7 +1233,7 @@ def _construir_editor_ajustes_en_frame(contenedor, nombre_fuente, nombre_filtro,
                 tk.Checkbutton(
                     marco_campos, text=clave, variable=var_bool, command=aplicar,
                     bg=OBS_BG, fg=OBS_TEXTO, activebackground=OBS_BG, activeforeground=OBS_TEXTO,
-                    selectcolor=OBS_CAJA, font=(E.FUENTE_UI, 9), anchor="w"
+                    selectcolor=OBS_CAJA, font=_f(10), anchor="w"
                 ).pack(fill="x", pady=(0, 10))
                 controles[clave] = var_bool.get
                 valores_conocidos[clave] = valor
@@ -1145,7 +1249,7 @@ def _construir_editor_ajustes_en_frame(contenedor, nombre_fuente, nombre_filtro,
                 entrada = tk.Entry(
                     fila, textvariable=var_txt, bg=OBS_CAJA, fg=OBS_TEXTO,
                     insertbackground=OBS_TEXTO, relief="flat", bd=0, highlightthickness=0,
-                    font=(E.FUENTE_UI, 9)
+                    font=_f(10)
                 )
                 entrada.grid(row=0, column=1, columnspan=2, sticky="ew", ipady=7)
                 entrada.bind("<Return>", aplicar)
@@ -1159,7 +1263,7 @@ def _construir_editor_ajustes_en_frame(contenedor, nombre_fuente, nombre_filtro,
         if not ajustes:
             tk.Label(
                 marco_campos, text="Este filtro no tiene ajustes editables.",
-                bg=OBS_BG, fg=OBS_TEXTO_TENUE, font=(E.FUENTE_UI, 9)
+                bg=OBS_BG, fg=OBS_TEXTO_TENUE, font=_f(10)
             ).pack(pady=20)
 
     if claves_avanzadas:
@@ -1167,7 +1271,7 @@ def _construir_editor_ajustes_en_frame(contenedor, nombre_fuente, nombre_filtro,
             marco_campos,
             text=f"({len(claves_avanzadas)} ajuste(s) avanzado(s) no se muestran acá,\n"
                  "pero se conservan tal cual al aplicar.)",
-            bg=OBS_BG, fg=OBS_TEXTO_TENUE, font=(E.FUENTE_UI, 7), justify="left"
+            bg=OBS_BG, fg=OBS_TEXTO_TENUE, font=_f(8), justify="left"
         ).pack(anchor="w", pady=(6, 0))
 
     # ------------------------------------------------------------------
