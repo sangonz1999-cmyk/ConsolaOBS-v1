@@ -1299,39 +1299,50 @@ PANEL_HTML = r"""<!doctype html><html lang="es"><head><meta charset="utf-8"><tit
   --err:#E0534F;
   --tx:#D0D0D0;
   --tx2:#8A8A8A;
-  --bd:#3A3F4B
+  --bd:#3A3F4B;
+  /* Medidas: se achican solas con el alto del dock (ver @media más abajo) */
+  --py:12px;--px:16px;--gap:10px;--fs:13px;--fs-s:11px;--big-h:44px;--big-fs:15px;--btn-h:32px;--mini-h:24px
 }
 *{box-sizing:border-box}
-html,body{margin:0;background:var(--bg);color:var(--tx);font:13px "Segoe UI",system-ui,sans-serif;height:100%}
-.wrap{display:flex;flex-direction:column;justify-content:center;height:100%;padding:12px 16px;gap:10px;min-width:260px}
+html,body{margin:0;background:var(--bg);color:var(--tx);font:var(--fs) "Segoe UI",system-ui,sans-serif;height:100%;overflow-x:hidden}
+/* min-height (no height) + hijos que NO se achican: si el contenido es más alto que el dock
+   nunca se aplasta un botón; en la peor de las situaciones se scrollea. Se centra con márgenes
+   automáticos, que (a diferencia de justify-content:center) no cortan la parte de arriba. */
+.wrap{display:flex;flex-direction:column;min-height:100%;padding:var(--py) var(--px);gap:var(--gap)}
+.wrap>*{flex:none}
+.wrap>:first-child{margin-top:auto}
+.wrap>:last-child{margin-bottom:auto}
 .status{display:flex;align-items:center;gap:8px}
 .dot{width:10px;height:10px;border-radius:50%;background:var(--err);flex-shrink:0;transition:background .2s}
 .dot.on{background:var(--ok)}
 #key{margin-left:auto;font:11px Consolas,monospace;color:var(--tx2);cursor:pointer}
 #key:hover{color:var(--tx)}
-#route{font:11px Consolas,monospace;color:var(--tx2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;direction:rtl;text-align:left}
+#route{font:var(--fs-s) Consolas,monospace;color:var(--tx2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;direction:rtl;text-align:left}
 #route:empty{display:none}
 button{border:0;border-radius:4px;font:600 13px "Segoe UI",system-ui,sans-serif;cursor:pointer;transition:background .15s,color .15s}
 button:disabled{opacity:.4;cursor:not-allowed}
 /* Cartel grande: estado de la conexion con la Consola y su OBS-WebSocket (no es un boton) */
-.big{display:flex;align-items:center;justify-content:center;width:100%;min-height:44px;padding:6px 10px;border-radius:6px;
-  font:600 15px "Segoe UI",system-ui,sans-serif;background:var(--idle);color:var(--tx2);text-align:center;
+.big{display:flex;align-items:center;justify-content:center;width:100%;min-height:var(--big-h);padding:4px 10px;border-radius:6px;
+  font:600 var(--big-fs)/1.15 "Segoe UI",system-ui,sans-serif;background:var(--idle);color:var(--tx2);text-align:center;
   transition:background .2s,color .2s;overflow:hidden;text-overflow:ellipsis}
 .big.ok{background:var(--ok);color:#12210f}
 .big.warn{background:var(--warn);color:#2a1d05}
 .big.err{background:var(--err);color:#2b0a09}
 .row{display:flex;gap:8px;align-items:center}
-.sec{width:100%;height:32px;font-size:12px;background:var(--idle);color:var(--tx);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:0 8px}
+.sec{width:100%;height:var(--btn-h);font-size:calc(var(--fs) - 1px);background:var(--idle);color:var(--tx);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:0 8px}
 .sec:hover:not(:disabled){background:var(--idleh)}
 .sec.ok{background:var(--ok);color:#12210f}
 .sec.ok:hover:not(:disabled){background:#6CC86C}
 .sec.warn{background:var(--warn);color:#2a1d05}
 .sec.warn:hover:not(:disabled){background:#ECB64A}
-.mini{flex-shrink:0;height:24px;padding:0 8px;font-size:11px;font-weight:400;background:transparent;color:var(--tx2);border:1px solid var(--bd)}
+.mini{flex:0 1 auto;min-width:0;height:var(--mini-h);padding:0 8px;font-size:var(--fs-s);font-weight:400;background:transparent;color:var(--tx2);border:1px solid var(--bd);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .mini:hover:not(:disabled){color:var(--tx);background:var(--idle)}
 .mini.arm{color:#fff;background:var(--err);border-color:var(--err)}
-.foot{justify-content:space-between;margin-top:2px}
-#hint,#detail{font:11px "Segoe UI",system-ui,sans-serif;color:var(--tx2);line-height:1.3;margin-top:-4px;text-align:center}
+.foot{justify-content:space-between}
+#hint,#detail{font:var(--fs-s) "Segoe UI",system-ui,sans-serif;color:var(--tx2);line-height:1.25;text-align:center}
+/* Textos largos: como mucho 3 líneas (hint) / 1 línea (detail); el texto completo va en el tooltip */
+#hint{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
+#detail{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #hint:empty,#detail:empty{display:none}
 .sec.sync:disabled{opacity:1;cursor:progress}
 .pts i{font-style:normal;opacity:0;animation:pt 1.2s infinite}
@@ -1339,6 +1350,11 @@ button:disabled{opacity:.4;cursor:not-allowed}
 .pts i:nth-child(3){animation-delay:.4s}
 @keyframes pt{0%,100%{opacity:0}30%,70%{opacity:1}}
 @media (prefers-reduced-motion:reduce){.pts i{animation:none;opacity:1}}
+/* Compactación según el alto disponible (un dock de OBS suele medir ~200 px) */
+@media (max-height:300px){:root{--py:8px;--px:12px;--gap:6px;--big-h:36px;--big-fs:14px;--btn-h:28px;--mini-h:22px}}
+@media (max-height:225px){:root{--py:6px;--px:10px;--gap:4px;--fs:12px;--fs-s:10px;--big-h:32px;--big-fs:13px;--btn-h:26px;--mini-h:22px}}
+@media (max-height:175px){#route{display:none}}
+@media (max-width:300px){:root{--px:8px;--big-fs:13px}}
 </style></head><body>
 <div class="wrap">
   <div class="status"><i class="dot" id="dot"></i><span id="st">Cargando</span><span id="key" title="Copiar clave"></span></div>
@@ -1449,8 +1465,8 @@ function pintar(s){
     hint="Tocá Vincular (abajo) y, en la Consola, BUSCAR PCS y VINCULAR.";
   }
   if(v==="ok"&&s.ventana_restante>0)hint="Vinculación abierta ("+s.ventana_restante+" s): en la Consola, VINCULAR.";
-  m.className=cls;m.textContent=txt;m.title=tip;
-  $("hint").textContent=hint;
+  m.className=cls;m.textContent=txt;m.title=tip||txt;
+  $("hint").textContent=hint;$("hint").title=hint;
 
   // --- archivos
   const c=$("chk");let det="";
@@ -1489,9 +1505,10 @@ function pintar(s){
       c.className="sec";c.textContent="Comprobar archivos";
     }
   }
-  $("detail").textContent=det;
+  $("detail").textContent=det;$("detail").title=det;
   pintarVincular();
   pintarReiniciar();
+  ajustar();
 }
 function sinConexion(){
   $("dot").className="dot";
@@ -1499,7 +1516,28 @@ function sinConexion(){
   $("big").className="big err";$("big").textContent=restarting?"Reiniciando el servidor…":"Servidor de sync sin respuesta";
   $("pair").disabled=true;$("chk").disabled=true;
   $("hint").textContent="";$("detail").textContent="";
+  ajustar();
 }
+// Red de seguridad: si aun compactado el contenido no entra en el recuadro, se achica
+// TODO el conjunto (hasta 70 %) para que se vea entero; recién por debajo de eso scrollea.
+const ESCALA_MIN=0.7;
+function ajustar(){
+  // Nunca debe lanzar: se llama desde pintar(), y un error ahí se leería como "servidor sin respuesta".
+  try{
+    const w=document.querySelector(".wrap");
+    w.style.transform="";w.style.width="";w.style.position="";w.style.top="";w.style.left="";
+    document.body.style.overflowY="";
+    const W=innerWidth,H=innerHeight,nec=w.scrollHeight;
+    if(H<60||nec<=H+1)return;
+    const k=Math.max(ESCALA_MIN,H/nec);
+    w.style.transformOrigin="0 0";w.style.transform="scale("+k+")";
+    w.style.width=(W/k)+"px";w.style.position="absolute";w.style.left="0";
+    const h2=w.scrollHeight*k;
+    if(h2<=H+1){w.style.top=Math.max(0,(H-h2)/2)+"px";document.body.style.overflowY="hidden"}
+    else{w.style.top="0"}
+  }catch(e){}
+}
+addEventListener("resize",ajustar);
 async function tick(){
   try{
     const s=await (await fetch("/api/state")).json();

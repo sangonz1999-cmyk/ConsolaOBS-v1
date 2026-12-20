@@ -24,6 +24,7 @@ Reglas (iguales a las Releases anteriores):
 import os
 import re
 import sys
+import shutil
 import zipfile
 
 RAIZ = os.path.dirname(os.path.abspath(__file__))
