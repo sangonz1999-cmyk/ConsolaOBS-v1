@@ -257,6 +257,12 @@ def test_menu_tiene_orden_y_ocultar_con_seccion(ui, monkeypatch):
         def separador(self):
             self.items.append(("sep", ""))
 
+        def titulo(self, texto):
+            self.items.append(("titulo", texto))
+
+        def nota(self, texto):
+            self.items.append(("nota", texto))
+
         def flyout(self, svg, texto, respaldo=None, llenar=None, **_k):
             self.items.append(("fly", respaldo or texto))
             if llenar:
@@ -266,7 +272,7 @@ def test_menu_tiene_orden_y_ocultar_con_seccion(ui, monkeypatch):
 
     capturados = []
 
-    def abrir(_event, construir):
+    def abrir(_event, construir, **_k):
         m = Menu()
         construir(m)
         capturados.append(m)
@@ -274,6 +280,9 @@ def test_menu_tiene_orden_y_ocultar_con_seccion(ui, monkeypatch):
     monkeypatch.setattr(SB.mod_menu_moderno, "abrir", abrir)
     SB._abrir_menu_secciones(object())
     textos = [t for _k, t in capturados[0].items]
+    # Estructura: dos títulos de sección y sin símbolos sueltos en las filas.
+    assert [t for k, t in capturados[0].items if k == "titulo"] == ["Vista", "Grupos visibles"]
+    assert not any(simbolo in t for t in textos for simbolo in ("☑", "☐", "↕", "✎", "·"))
     assert any("Orden de los grupos" in t for t in textos)
     assert any("Solo Sin sección" in t for t in textos)
     assert any("Con sección" in t for t in textos)

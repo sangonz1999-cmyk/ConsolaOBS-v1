@@ -185,6 +185,35 @@ def texto_con_sombra(canvas, x, y, texto, fuente, color="white", anchor="w", tag
 # ---------------------------------------------------------------------
 # Barra de título de panel
 # ---------------------------------------------------------------------
+ICONO_MENU = "menu"      # valor de 'icono' que dibuja las tres líneas simétricas
+LADO_ICONO_MENU = 28
+
+
+def imagen_icono_menu(fondo, color="#dfe6f3", hover=False, lado=LADO_ICONO_MENU):
+    """Icono de menú: tres barras IGUALES (mismo largo y grosor, extremos
+    redondeados) separadas parejo y centradas en un cuadrado. Se dibuja a
+    4x y se reduce, así queda suave y exactamente simétrico en vertical y
+    horizontal. Con hover=True lleva un fondo redondeado más claro."""
+    S = 4
+    W = lado * S
+    img = Image.new("RGBA", (W, W), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    if hover:
+        d.rounded_rectangle([0, 0, W - 1, W - 1], radius=6 * S,
+                            fill=rgb(mezclar(fondo, "#ffffff", 0.14)) + (255,))
+    # Coordenadas ENTERAS e inclusivas, simétricas respecto del centro
+    # (a un lado x, al otro W-1-x): con decimales Pillow redondea cada
+    # borde por su cuenta y el icono salía torcido.
+    largo, grosor, separacion = 14 * S, 2 * S, 6 * S
+    x0 = (W - largo) // 2
+    x1 = W - 1 - x0
+    for k in (-1, 0, 1):
+        y0 = W // 2 + k * separacion - grosor // 2
+        d.rounded_rectangle([x0, y0, x1, y0 + grosor - 1], radius=grosor // 2,
+                            fill=rgb(color) + (255,))
+    return img.resize((lado, lado), Image.LANCZOS)
+
+
 class BarraTitulo(tk.Canvas):
     """Barra de título de panel con degradado, filo de luz arriba, línea
     de acento abajo que se desvanece hacia la derecha y franja de acento
@@ -200,7 +229,28 @@ class BarraTitulo(tk.Canvas):
         self._fondo_id = self.create_image(0, 0, anchor="nw")
         x = 18
         self.icono = None
-        if icono:
+        self._icono_img = None
+        if icono == ICONO_MENU:
+            base = E.color_barra_titulo()
+            cy = self.ALTO // 2
+            if HAY_PILLOW:
+                normal = a_tk(imagen_icono_menu(base))
+                resaltado = a_tk(imagen_icono_menu(base, "#ffffff", hover=True))
+                self._icono_img = (normal, resaltado)      # referencias (Tk no las retiene)
+                item = self.create_image(16, cy, anchor="w", image=normal, tags=("icono",))
+                if al_icono is not None:
+                    self.tag_bind("icono", "<Enter>", lambda e, i=item, f=resaltado: self.itemconfig(i, image=f))
+                    self.tag_bind("icono", "<Leave>", lambda e, i=item, f=normal: self.itemconfig(i, image=f))
+            else:
+                for k in (-1, 0, 1):
+                    self.create_line(22, cy + k * 6, 38, cy + k * 6, width=2, fill="#dfe6f3",
+                                     capstyle="round", tags=("icono",))
+            x = 16 + LADO_ICONO_MENU + 12
+            if al_icono is not None:
+                self.tag_bind("icono", "<ButtonPress-1>", al_icono)
+                self.tag_bind("icono", "<Enter>", lambda e: self.config(cursor="hand2"), "+")
+                self.tag_bind("icono", "<Leave>", lambda e: self.config(cursor="fleur"), "+")
+        elif icono:
             self.icono = texto_con_sombra(self, x, self.ALTO // 2, icono,
                                           (E.FUENTE_UI, 12, "bold"), tags=("icono",))
             x += 26

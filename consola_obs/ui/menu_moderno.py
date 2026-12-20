@@ -39,6 +39,11 @@ COLOR_TEXTO_APAGADO = "#6f7d99"
 ANCHO_MINIMO = 214
 ANCHO_MINIMO_FLYOUT = 150
 ANCHO_MINIMO_COMPACTO = 180
+# Menús "amplios" (los de ordenar/mostrar): letra más grande, más aire
+# entre filas y títulos de sección.
+ANCHO_MINIMO_AMPLIO = 272
+COLOR_TITULO = "#8b9ab8"
+COLOR_NOTA = "#7c89a3"
 LADO_ICONO = 16
 # Animación del flyout: duración total y pausa entre cuadros.
 DURACION_FLYOUT_S = 0.16
@@ -149,6 +154,7 @@ class _PanelModerno(_Base):
     separadores, colores y bloques de widgets."""
 
     compacto = False
+    amplio = False
 
     def __init__(self, popup, cuerpo, raiz):
         self.popup = popup
@@ -199,10 +205,14 @@ class _PanelModerno(_Base):
             # Primero la flecha (a la derecha): si se empaquetara
             # después de la etiqueta expansiva quedaría sin lugar.
             marca = tk.Label(fila, text="›", bg=COLOR_FONDO, fg=fg,
-                             font=(E.FUENTE_UI, 11), padx=10, cursor=cursor)
+                             font=(E.FUENTE_UI, 13 if self.amplio else 11), padx=12 if self.amplio else 10,
+                             cursor=cursor)
             marca.pack(side="right")
             hijos.append(marca)
-        if self.compacto:
+        if self.amplio:
+            base = dict(bg=COLOR_FONDO, fg=fg, font=(E.FUENTE_UI, 10), anchor="w",
+                        padx=14, pady=7, cursor=cursor)
+        elif self.compacto:
             # Menús densos (p. ej. tipos de filtro): poco interlineado.
             base = dict(bg=COLOR_FONDO, fg=fg, font=(E.FUENTE_UI, 10), anchor="w",
                         padx=14, pady=1, cursor=cursor)
@@ -241,6 +251,17 @@ class _PanelModerno(_Base):
 
     def separador(self):
         tk.Frame(self.cuerpo, bg=COLOR_SEPARADOR, height=1).pack(fill="x", pady=3)
+
+    def titulo(self, texto):
+        """Título de sección (texto chico en mayúsculas, apagado, no
+        clickeable) para agrupar las filas de abajo."""
+        tk.Label(self.cuerpo, text=texto.upper(), bg=COLOR_FONDO, fg=COLOR_TITULO,
+                 font=(E.FUENTE_UI, 8, "bold"), anchor="w", padx=14).pack(fill="x", pady=(8, 1))
+
+    def nota(self, texto):
+        """Aclaración corta en gris, debajo de un título."""
+        tk.Label(self.cuerpo, text=texto, bg=COLOR_FONDO, fg=COLOR_NOTA, font=(E.FUENTE_UI, 8),
+                 anchor="w", justify="left", padx=14, wraplength=ANCHO_MINIMO_AMPLIO - 28).pack(fill="x", pady=(0, 3))
 
     def bloque(self, construir):
         """Marco libre para widgets propios (ej. una barra de volumen).
@@ -305,6 +326,7 @@ class _Flyout(_PanelModerno):
         tk.Frame(cuerpo, width=ANCHO_MINIMO_FLYOUT, height=1,
                  bg=COLOR_FONDO).pack()
         super().__init__(top, cuerpo, raiz)
+        self.amplio = bool(getattr(raiz, "amplio", False))
         self.info = info
         self.gracia = 0
         self._vivo = True
@@ -391,7 +413,7 @@ def posicion_junto_a(ancla, ancho, alto, pantalla_w, pantalla_h, hueco=2, margen
 class MenuModerno(_PanelModerno):
     """Popup principal (Toplevel sin bordes)."""
 
-    def __init__(self, x_root, y_root, compacto=False, ancla=None):
+    def __init__(self, x_root, y_root, compacto=False, ancla=None, amplio=False):
         popup = tk.Toplevel(E.ventana)
         popup.withdraw()
         popup.overrideredirect(True)
@@ -403,11 +425,13 @@ class MenuModerno(_PanelModerno):
         cuerpo = tk.Frame(popup, bg=COLOR_FONDO)
         cuerpo.pack(padx=1, pady=1)
         # Ancho mínimo parejo para todos los menús.
-        tk.Frame(cuerpo, width=(ANCHO_MINIMO_COMPACTO if compacto else ANCHO_MINIMO),
+        tk.Frame(cuerpo, width=(ANCHO_MINIMO_AMPLIO if amplio else
+                                ANCHO_MINIMO_COMPACTO if compacto else ANCHO_MINIMO),
                  height=1, bg=COLOR_FONDO).pack()
         super().__init__(popup, cuerpo, self)
         self._pos = (x_root, y_root)
         self.compacto = bool(compacto)
+        self.amplio = bool(amplio)
         self._ancla = ancla          # (x0, y0, x1, y1) del widget que lo abrió
         self._cerrado = False
         self._flyout = None
@@ -589,6 +613,12 @@ class _PanelClasico(_Base):
     def separador(self):
         self.menu.add_separator()
 
+    def titulo(self, texto):
+        self.menu.add_command(label=texto.upper(), state="disabled")
+
+    def nota(self, texto):
+        self.menu.add_command(label=texto, state="disabled")
+
     def bloque(self, construir):
         # Los widgets propios (barras, etc.) sólo existen en el popup
         # moderno; en el respaldo se omiten.
@@ -619,16 +649,18 @@ def _abrir_clasico(x, y, construir):
 # Punto de entrada
 # ---------------------------------------------------------------------
 
-def abrir(event, construir, compacto=False, ancla=None):
+def abrir(event, construir, compacto=False, ancla=None, amplio=False):
     """Abre el menú en la posición del evento. construir(m) arma las
     filas. compacto=True: filas con poco interlineado; ancla=(x0, y0, x1,
-    y1): el menú se pega al costado de ese botón sin taparlo. Devuelve
+    y1): el menú se pega al costado de ese botón sin taparlo; amplio=True:
+    letra más grande, más aire y títulos de sección (menús de ordenar y
+    mostrar). Devuelve
     True si salió el popup moderno, False si se usó el respaldo clásico."""
     cerrar()
     x, y = event.x_root, event.y_root
     menu = None
     try:
-        menu = MenuModerno(x, y, compacto=compacto, ancla=ancla)
+        menu = MenuModerno(x, y, compacto=compacto, ancla=ancla, amplio=amplio)
         construir(menu)
         menu.mostrar()
         return True

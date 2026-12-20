@@ -979,7 +979,7 @@ def _refrescar_titulo_escena():
 
 
 def _items_menu_orden_fuentes():
-    """(checks, toggle) del menú ☰, testeable sin Tk: checks es
+    """(checks, toggle) del menú de orden, testeable sin Tk: checks es
     [(texto, marcada, accion)], toggle es (texto, marcada, accion)."""
     try:
         activos = set(_criterios_orden_activos())
@@ -993,8 +993,8 @@ def _items_menu_orden_fuentes():
         mostrar = bool(getattr(E, "mostrar_ocultas", True))
     except Exception:
         mostrar = True
-    toggle = ("Mostrar fuentes ocultas", mostrar, _alternar_mostrar_ocultas)
-    toggle_inactivas = ("Mostrar fuentes de otras escenas (grises)",
+    toggle = ("Fuentes ocultas", mostrar, _alternar_mostrar_ocultas)
+    toggle_inactivas = ("Fuentes de otras escenas (en gris)",
                         bool(getattr(E, "mostrar_inactivas", True)), _alternar_mostrar_inactivas)
     return checks, toggle, toggle_inactivas
 
@@ -1009,8 +1009,9 @@ def _icono_check_menu(marcada):
 
 
 def _abrir_menu_orden_fuentes(event=None):
-    """Menú del botón ☰: criterio de orden + toggle de ocultas, con los
-    casilleros propios (cae a ☑/☐ si faltan los iconos)."""
+    """Menú del icono de menú de FUENTES DE AUDIO: criterios de orden y qué
+    fuentes mostrar, con casilleros propios (cae a texto plano si faltan
+    los iconos)."""
     if event is None:
         return
     try:
@@ -1021,17 +1022,20 @@ def _abrir_menu_orden_fuentes(event=None):
     def _construir(m):
         def _check(texto, marcada, accion):
             m.item("menu/menu_check_on.svg" if marcada else "menu/menu_check_off.svg",
-                   texto, ("☑ " if marcada else "☐ ") + texto, accion)
+                   texto, texto, accion)
 
+        m.titulo("Ordenar por")
+        m.nota("Se aplican de arriba hacia abajo.")
         for texto, marcada, accion in checks:
             _check(texto, marcada, accion)
-        m.item(None, "↩ Orden manual", "↩ Orden manual",
+        m.item(None, "Volver al orden manual", "Volver al orden manual",
                limpiar_criterios_orden_fuentes)
         m.separador()
+        m.titulo("Mostrar")
         _check(toggle_inactivas[0], toggle_inactivas[1], toggle_inactivas[2])
         _check(toggle[0], toggle[1], toggle[2])
 
-    menu_moderno.abrir(event, _construir)
+    menu_moderno.abrir(event, _construir, amplio=True)
 
 
 def _reajustar_fuente_nombre_tarjeta(nombre, ancho_disponible):

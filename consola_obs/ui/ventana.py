@@ -661,7 +661,7 @@ def construir_cuerpo():
     # Barras de título con degradado, filo de luz y línea de acento
     # (ui/pintura.BarraTitulo): el texto es del propio canvas.
     barra_titulo_fuentes = mod_ui_pintura.BarraTitulo(
-        E.marco_fuentes, "FUENTES DE AUDIO", icono="≡",
+        E.marco_fuentes, "FUENTES DE AUDIO", icono=mod_ui_pintura.ICONO_MENU,
         al_icono=mod_ui_tarjeta._abrir_menu_orden_fuentes)
     barra_titulo_fuentes.pack(fill="x")
     # Arrastrar el título mueve el panel; arrastrar desde el icono abre el menú
@@ -744,11 +744,11 @@ def construir_cuerpo():
     E.marco_derecho = tk.Frame(E.cuerpo, bg=E.color_fondo_panel())
 
     E.barra_soundboard = mod_ui_pintura.BarraTitulo(
-        E.marco_derecho, "EFECTOS DE SONIDO", icono="☰",
+        E.marco_derecho, "EFECTOS DE SONIDO", icono=mod_ui_pintura.ICONO_MENU,
         al_icono=mod_ui_soundboard._abrir_menu_secciones)
     E.barra_soundboard.pack(fill="x")
-    # Arrastrar el título mueve el panel; el clic sobre el ☰ abre el menú
-    # de secciones (no mueve nada), igual que el ≡ de Fuentes.
+    # Arrastrar el título mueve el panel; el clic sobre el icono de menú abre el menú
+    # de secciones (no mueve nada), igual que el de Fuentes.
     E.barra_soundboard.bind(
         "<ButtonPress-1>",
         lambda e, b=E.barra_soundboard: None if b.sobre_icono() else _iniciar_arrastre_panel("soundboard"), "+")

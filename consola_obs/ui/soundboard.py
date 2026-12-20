@@ -1839,11 +1839,11 @@ def _llenar_menu_mover_pad(panel, indice):
 
 
 # ----------------------------------------------------------------------
-# Menús: ☰ del título y clic derecho en una línea de sección
+# Menús: icono de menú del título y clic derecho en una línea de sección
 # ----------------------------------------------------------------------
 def _abrir_menu_secciones(event=None):
-    """Menú del botón ☰ de EFECTOS DE SONIDO (igual que el ≡ de Fuentes):
-    mostrar/ocultar las líneas, mostrar/ocultar cada sección y gestionarlas."""
+    """Menú del icono de menú de EFECTOS DE SONIDO: cómo se ve la grilla
+    (líneas y orden de los grupos) y qué grupos mostrar."""
     if event is None:
         return
     cuentas = mod_secciones.contar_por_grupo(
@@ -1852,31 +1852,27 @@ def _abrir_menu_secciones(event=None):
     def _construir(m):
         def _check(texto, marcada, accion):
             m.item("menu/menu_check_on.svg" if marcada else "menu/menu_check_off.svg",
-                   texto, ("☑ " if marcada else "☐ ") + texto, accion)
+                   texto, texto, accion)
 
-        _check("Mostrar líneas de sección", E.lineas_secciones_sb, _alternar_lineas)
-        _check("Mostrar líneas de división por color",
-               _agrupar_por_color_activo(), _alternar_lineas_color)
-        m.separador()
-        _check("Solo Sin sección (el resto se busca)",
-               _solo_sin_seccion_activo(), _alternar_solo_sin_seccion)
+        m.titulo("Vista")
+        _check("Líneas de sección", E.lineas_secciones_sb, _alternar_lineas)
+        _check("Líneas por color", _agrupar_por_color_activo(), _alternar_lineas_color)
 
         def _llenar_orden(panel):
-            def _check_orden(texto, marcada, accion):
-                panel.item("menu/menu_check_on.svg" if marcada else "menu/menu_check_off.svg",
-                           texto, ("☑ " if marcada else "☐ ") + texto, accion)
             for opcion in mod_secciones.ORDENES_PREDEFINIDOS:
-                _check_orden(_etiqueta_orden(opcion),
-                             _orden_grupos_actual() == opcion,
-                             lambda o=opcion: _elegir_orden(o))
+                panel.item("menu/menu_check_on.svg" if _orden_grupos_actual() == opcion
+                           else "menu/menu_check_off.svg",
+                           _etiqueta_orden(opcion), _etiqueta_orden(opcion),
+                           lambda o=opcion: _elegir_orden(o))
 
-        m.flyout(None, "Orden de los grupos", "↕  Orden de los grupos",
-                 llenar=_llenar_orden)
+        m.flyout(None, "Orden de los grupos", "Orden de los grupos", llenar=_llenar_orden)
         m.separador()
+        m.titulo("Grupos visibles")
+        m.nota("Lo oculto igual aparece al buscar.")
         _check("Favoritos (%d)" % cuentas[mod_secciones.ID_FAVORITOS],
                mod_secciones.ID_FAVORITOS not in E.secciones_ocultas_sb,
                lambda: _alternar_visibilidad(mod_secciones.ID_FAVORITOS))
-        _check("Con sección (%d) · se buscan" % mod_secciones.contar_con_seccion(
+        _check("Con sección (%d)" % mod_secciones.contar_con_seccion(
             E.num_pads_soundboard, E.config_soundboard, E.secciones_sb),
                mod_secciones.ID_CON_SECCION not in E.secciones_ocultas_sb,
                lambda: _alternar_visibilidad(mod_secciones.ID_CON_SECCION))
@@ -1884,14 +1880,16 @@ def _abrir_menu_secciones(event=None):
             _check("%s (%d)" % (sec["nombre"], cuentas.get(sec["id"], 0)),
                    sec["id"] not in E.secciones_ocultas_sb,
                    lambda sid=sec["id"]: _alternar_visibilidad(sid))
-        _check("Sin sección (%d) · se buscan" % cuentas[mod_secciones.ID_LIBRE],
+        _check("Sin sección (%d)" % cuentas[mod_secciones.ID_LIBRE],
                mod_secciones.ID_LIBRE not in E.secciones_ocultas_sb,
                lambda: _alternar_visibilidad(mod_secciones.ID_LIBRE))
         m.separador()
-        m.item(None, "Mostrar todas", "Mostrar todas", _mostrar_todas)
-        m.item(None, "Gestionar secciones…", "✎  Gestionar secciones…", _abrir_gestor_secciones)
+        _check("Solo Sin sección", _solo_sin_seccion_activo(), _alternar_solo_sin_seccion)
+        m.item(None, "Mostrar todos los grupos", "Mostrar todos los grupos", _mostrar_todas)
+        m.separador()
+        m.item(None, "Gestionar secciones…", "Gestionar secciones…", _abrir_gestor_secciones)
 
-    mod_menu_moderno.abrir(event, _construir)
+    mod_menu_moderno.abrir(event, _construir, amplio=True)
 
 
 def _abrir_menu_encabezado(grupo, event):
