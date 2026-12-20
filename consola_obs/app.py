@@ -13,6 +13,7 @@ from consola_obs import rutas as R
 from consola_obs import configuracion as mod_configuracion
 from consola_obs import red as mod_red
 from consola_obs import utilidades as mod_utilidades
+from consola_obs.nucleo import secciones as mod_secciones
 from consola_obs.obs import cliente as mod_obs_cliente
 from consola_obs.obs import eventos as mod_obs_eventos
 from consola_obs.audio import reproduccion as mod_audio_reproduccion
@@ -115,6 +116,7 @@ def main():
 
 
 
+    mod_configuracion.sembrar_config_por_defecto()
     mod_configuracion.cargar_config_soundboard()
     E.config_previa = mod_configuracion.cargar_config_conexion()
     # La playlist actual arranca vacía en cada inicio: lo que sonaba
@@ -207,6 +209,10 @@ def main():
         }
     else:
         E._estado_previo_oculta = {}
+
+    E.secciones_sb, E.lineas_secciones_sb, E.secciones_ocultas_sb = \
+        mod_secciones.leer_preferencias(E.config_interfaz_previa)
+    E.orden_grupos_sb = mod_secciones.leer_orden(E.config_interfaz_previa)
 
     E.num_pads_soundboard = E.config_interfaz_previa.get("num_pads_soundboard", C.NUM_BOTONES_SOUNDBOARD_INICIAL)
     if not isinstance(E.num_pads_soundboard, int) or E.num_pads_soundboard < 1:

@@ -743,10 +743,20 @@ def construir_cuerpo():
 
     E.marco_derecho = tk.Frame(E.cuerpo, bg=E.color_fondo_panel())
 
-    E.barra_soundboard = mod_ui_pintura.BarraTitulo(E.marco_derecho, "EFECTOS DE SONIDO", icono="☰")
+    E.barra_soundboard = mod_ui_pintura.BarraTitulo(
+        E.marco_derecho, "EFECTOS DE SONIDO", icono="☰",
+        al_icono=mod_ui_soundboard._abrir_menu_secciones)
     E.barra_soundboard.pack(fill="x")
-    E.barra_soundboard.bind("<ButtonPress-1>", lambda e: _iniciar_arrastre_panel("soundboard"), "+")
+    # Arrastrar el título mueve el panel; el clic sobre el ☰ abre el menú
+    # de secciones (no mueve nada), igual que el ≡ de Fuentes.
+    E.barra_soundboard.bind(
+        "<ButtonPress-1>",
+        lambda e, b=E.barra_soundboard: None if b.sobre_icono() else _iniciar_arrastre_panel("soundboard"), "+")
     E.barra_soundboard.bind("<ButtonRelease-1>", lambda e: _soltar_panel("soundboard", e), "+")
+
+    # Buscador de sonidos y secciones (filtra en vivo la grilla de abajo).
+    E.marco_buscador_sb = mod_ui_soundboard.construir_buscador(E.marco_derecho)
+    E.marco_buscador_sb.pack(fill="x")
 
     # Tapa del título: mismas 4 fases que los pads (foto fija hasta soltar).
     E.tapa_titulo = tk.Label(E.barra_soundboard, bg=E.color_barra_titulo(), bd=0, highlightthickness=0)

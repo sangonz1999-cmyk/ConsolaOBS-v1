@@ -4,15 +4,18 @@
       completos + Lua + sync_server_mini.py + start_sync.sh (PC del sonidista).
       PUEDEN SER SERVIDOR O CLIENTE: llevan todo lo necesario para correr
       el sync server en Windows (Lua + pythonw) o Linux (start_sync.sh).
-  ConsolaOBS-Actualizacion.zip -> lo mismo SIN `assets/` ni `config/`: paquete
-      liviano que baja el updater por defecto (nunca borra tus datos).
+  ConsolaOBS-Actualizacion.zip -> programa liviano (funciona completo):
+      incluye assets minimos (Musica de fondo + pads + imagenes + fuentes/iconos)
+      SIN la musica pesada. Lo baja el updater por defecto (nunca borra tus datos).
+      Tambien se genera copia legacy ConsolaOBS-Programa.zip (mismo contenido).
   ConsolaOBS-OBS.zip     -> carpeta `OBS/`: Lua + mini servidor + start_sync.sh
       + `assets/` con sonidos y musica (PC del OBS, ahi no se instala nada).
       IGUAL QUE EL DE CONSOLA: los dos lados tienen lo mismo para poder
       intercambiar roles (servidor/cliente) sin reinstalar.
 
 Reglas (iguales a las Releases anteriores):
-  - Sin `config/` (cada instalacion genera la suya), sin `*.log`,
+  - Sin `config/` (cada instalacion genera la suya; arranca desde `defaults/`,
+    que se arma con el orden y colores actuales), sin `*.log`,
     sin `*.zip`, sin temporales (`_build_*`, `*.spec`, `__pycache__`,
     `.git/`, `.venv/`).
   - Ambos ZIPs (Consola y OBS) llevan Lua + sync_server_mini.py + start_sync.sh.
@@ -161,14 +164,37 @@ def _agregar_texto(z, arcname, texto):
                compresslevel=9)
 
 
+# Música incluida en los zips de release: solo "Musica de fondo" (liviano).
+# Se excluye el resto (Variado, Halloween, Electronica, Tranquila, etc.) para
+# que los zips pesen poco y se puedan subir a la release.
+MUSICA_PERMITIDA = os.path.normcase(os.path.join("assets", "Musica", "Musica de fondo"))
+
+def _ruta_excluida(ruta_abs):
+    rel = os.path.normcase(os.path.relpath(ruta_abs, RAIZ))
+    musica = os.path.normcase(os.path.join("assets", "Musica"))
+    if rel == musica or rel.startswith(musica + os.sep):
+        # permitir bajar a la raiz Musica para poder entrar a la subcarpeta permitida
+        if rel == musica:
+            return False
+        # permitir solo Musica de fondo (y su contenido)
+        if rel == MUSICA_PERMITIDA or rel.startswith(MUSICA_PERMITIDA + os.sep):
+            return False
+        # permitir archivos sueltos en assets/Musica/ (ej. LEEME)
+        if os.path.dirname(rel) == musica:
+            return False
+        return True
+    return False
+
 def _agregar_arbol(z, subcarpeta, prefijo_zip):
     n = 0
     base = os.path.join(RAIZ, subcarpeta)
     for dirpath, dirnames, filenames in os.walk(base):
         dirnames[:] = sorted(d for d in dirnames if d not in IGNORAR_DIRS)
+        # Saltar carpetas excluidas
+        dirnames[:] = [d for d in dirnames if not _ruta_excluida(os.path.join(dirpath, d))]
         for fn in sorted(filenames):
             ruta = os.path.join(dirpath, fn)
-            if _ignorado(ruta):
+            if _ignorado(ruta) or _ruta_excluida(ruta):
                 continue
             rel = os.path.relpath(ruta, RAIZ).replace(os.sep, "/")
             _agregar_archivo(z, ruta, prefijo_zip + rel)
@@ -195,7 +221,8 @@ def _agregar_sync_archivos(z, prefijo, version):
 
 
 def _armar_zip_consola(ruta_zip, incluir_assets, version):
-    """Completo o solo programa: la unica diferencia es `assets/`."""
+    """Zip de consola. incluir_assets=True agrega assets/ (filtrados por la
+    regla de música permitida). incluir_assets=False arma solo programa."""
     try:
         if os.path.exists(ruta_zip):
             os.remove(ruta_zip)
@@ -216,6 +243,9 @@ def _armar_zip_consola(ruta_zip, incluir_assets, version):
         # Archivos de sync (Lua + mini + start_sync.sh) en AMBOS zips
         n += _agregar_sync_archivos(z, "ConsolaOBS/", version)
         n += _agregar_arbol(z, "consola_obs", "ConsolaOBS/")
+        # Config por defecto (orden y colores de pads/fuentes): se usa solo
+        # si la PC no tiene config/ propia; el updater no pisa config/.
+        n += _agregar_arbol(z, "defaults", "ConsolaOBS/")
         if incluir_assets:
             n += _agregar_arbol(z, "assets", "ConsolaOBS/")
     return n
@@ -231,14 +261,28 @@ def main():
         print(f"FALTA(N): {', '.join(faltan)}: corre compilar.bat primero.")
         return 1
 
+    # 0) Config por defecto: se toma el orden y los colores ACTUALES de esta
+    # PC (config/) para que las instalaciones nuevas arranquen igual.
+    try:
+        sys.path.insert(0, RAIZ)
+        from consola_obs import config_defaults
+        hechos = config_defaults.exportar(os.path.join(RAIZ, "config"),
+                                          os.path.join(RAIZ, "defaults"))
+        print("Defaults: " + (", ".join(hechos) if hechos else
+              "sin config/ propia, se usa defaults/ tal como está"), flush=True)
+    except Exception as e:
+        print(f"AVISO: no se pudo actualizar defaults/: {e}", flush=True)
+
     # 1) Consola completa (programa + todos los assets).
     n = _armar_zip_consola(ZIP_CONSOLA, True, version)
     print(f"Consola: {n} entradas -> {os.path.getsize(ZIP_CONSOLA) / 1e9:.2f} GB",
           flush=True)
 
-    # 2) Actualizacion (solo programa, sin assets ni config): lo baja el updater.
-    n = _armar_zip_consola(ZIP_ACTUALIZACION, False, version)
-    print(f"Actualizacion: {n} entradas -> {os.path.getsize(ZIP_ACTUALIZACION) / 1e9:.2f} GB",
+    # 2) Actualizacion/Programa liviano: funciona completo pero pesa poco.
+    #    Lleva assets mínimos (Musica de fondo + pads + imagenes + fuentes/iconos)
+    #    y SIN la música pesada. Es el que baja el updater por defecto.
+    n = _armar_zip_consola(ZIP_ACTUALIZACION, True, version)
+    print(f"Actualizacion (liviana): {n} entradas -> {os.path.getsize(ZIP_ACTUALIZACION) / 1e9:.2f} GB",
           flush=True)
     # Copia con nombre viejo para compatibilidad con clientes antiguos
     # (<=1.2.9 buscaban ConsolaOBS-Programa.zip). Mismo contenido.
@@ -301,8 +345,18 @@ def main():
         for clave in claves_sync:
             if not any(x == clave for x in nombres):
                 errores.append(f"Actualizacion sin {clave}")
-        if any(x.startswith("ConsolaOBS/assets/") for x in nombres):
-            errores.append("Actualizacion NO debe traer assets/")
+        # La Actualizacion ahora SI trae assets mínimos (Musica de fondo + pads/imagenes/fuentes/iconos),
+        # pero NO debe traer la música pesada excluida.
+        pesadas = ("ConsolaOBS/assets/Musica/Variado/", "ConsolaOBS/assets/Musica/Halloween/",
+                   "ConsolaOBS/assets/Musica/Electronica/", "ConsolaOBS/assets/Musica/Tranquila/")
+        for x in nombres:
+            if any(x.startswith(p) for p in pesadas):
+                errores.append(f"Actualizacion trae musica pesada: {x}")
+                break
+        if not any(x.startswith("ConsolaOBS/assets/Sondidos_pad/") for x in nombres):
+            errores.append("Actualizacion sin assets/Sondidos_pad")
+        if not any(x.startswith("ConsolaOBS/assets/Musica/Musica de fondo/") for x in nombres):
+            errores.append("Actualizacion sin assets/Musica/Musica de fondo")
         with z.open("ConsolaOBS/consola_obs/update/version.py") as f:
             if version not in f.read().decode("utf-8"):
                 errores.append("version.py del zip Actualizacion no coincide")

@@ -23,6 +23,9 @@ ARCHIVO_INTERFAZ = os.path.join(CARPETA_SCRIPT, "config", "config_interfaz.json"
 ARCHIVO_MUSICA = os.path.join(CARPETA_SCRIPT, "config", "config_musica.json")
 
 CARPETA_CONFIG = os.path.join(CARPETA_SCRIPT, "config")
+# Config por defecto que trae el programa (orden/colores de pads y fuentes):
+# se copia a config/ solo si esta PC todavía no tiene la suya.
+CARPETA_DEFAULTS = os.path.join(CARPETA_SCRIPT, "defaults")
 
 CARPETA_ASSETS = os.path.join(CARPETA_SCRIPT, "assets")
 CARPETA_ICONOS = os.path.join(CARPETA_ASSETS, "iconos")

@@ -1,0 +1,34 @@
+{
+  "num_pads_soundboard": 33,
+  "tema_interfaz": "Moderna",
+  "orientacion_paneles": "horizontal",
+  "orden_paneles": [
+    "fuentes",
+    "soundboard"
+  ],
+  "tamano_icono": "Chico",
+  "fuentes_principales": [],
+  "colores_fuentes": {},
+  "orden_fuentes": [
+    "BASE",
+    "download.mp4",
+    "FONDO TERMINADO.mp4",
+    "FONDO TERMINADO.mp4 (2)",
+    "halloween-decoraciones.html",
+    "overlay-categorias (1).html",
+    "overlay-comodines.html",
+    "overlay-reglas (1).html",
+    "overlay-rondas.html",
+    "TITULO.html",
+    "preguntas-obs-local.html",
+    "Soundboard_Efectos",
+    "Musica",
+    "Captura de ventana",
+    "ruleta-obs-local.html",
+    "Captura de entrada audio",
+    "preguntas-obs-local.html (2)",
+    "ranking.html"
+  ],
+  "alto_tarjeta": "Normal",
+  "orden_fuentes_criterios": []
+}

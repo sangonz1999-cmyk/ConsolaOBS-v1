@@ -680,6 +680,8 @@ ESQUEMA_PROPIEDADES_ENTRADA = {
 
 
 _celdas_pads = {}
+# Franjas de color que separan los grupos de pads (ver soundboard.py).
+_separadores_pads = []
 # Por cada pad, (canvas, caja_cara) para pintar el overlay de progreso
 # de reproducción (ver _refrescar_barra_progreso en soundboard.py).
 _canvas_pads = {}
@@ -693,6 +695,24 @@ _overlay_progreso = None
 # ejemplo, cuando el chequeo periódico del estado de OBS detecta que
 # un efecto terminó).
 _refrescos_pads = {}
+# Copias de un pad que se dibujan en el grupo Favoritos (acceso rápido):
+# indice -> [funciones de repintado]. Se iluminan junto con el pad original.
+_refrescos_pads_extra = {}
+# Grupos dibujados en el panel de Efectos: [(marco_de_grilla, [celdas])].
+# Los usa _reubicar_pads para reacomodar columnas sin reconstruir.
+_grupos_sb = []
+
+# ------------------------------------------------------------------
+# SECCIONES / FAVORITOS / BUSCADOR del panel de Efectos de sonido
+# (lógica en consola_obs/nucleo/secciones.py; se persisten en
+# config_interfaz.json: secciones_sb, lineas_secciones_sb,
+# secciones_ocultas_sb, orden_grupos_sb)
+# ------------------------------------------------------------------
+secciones_sb = []              # [{"id", "nombre", "color"}] en orden
+lineas_secciones_sb = True     # ¿se dibujan las líneas con el nombre?
+secciones_ocultas_sb = set()   # ids ocultos ("fav", "libre", "con_seccion"...)
+orden_grupos_sb = None         # permutación de ("fav", "secciones", "libre")
+texto_busqueda_sb = ""         # lo escrito en el buscador (no se guarda)
 _arrastre_pad = {
     "indice": None, "arrastrando": False,
     "x_inicio": 0, "y_inicio": 0, "destino_resaltado": None,

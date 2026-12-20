@@ -2,6 +2,7 @@ import json
 import os
 import time
 
+from consola_obs import config_defaults
 from consola_obs import estado as E
 from consola_obs import rutas as R
 from consola_obs import secretos
@@ -130,6 +131,17 @@ def _ruta_a_absoluta(ruta):
         return ruta
     except Exception:
         return ruta
+
+
+def sembrar_config_por_defecto():
+    """Primera ejecución en una PC: crea config_soundboard.json y
+    config_interfaz.json desde defaults/ SI TODAVÍA NO EXISTEN (nunca
+    pisa la config de la PC). Devuelve los archivos sembrados."""
+    try:
+        return config_defaults.sembrar(R.CARPETA_DEFAULTS, R.CARPETA_CONFIG)
+    except Exception as e:
+        print(f"No se pudo sembrar la config por defecto: {e}")
+        return []
 
 
 def cargar_config_soundboard():

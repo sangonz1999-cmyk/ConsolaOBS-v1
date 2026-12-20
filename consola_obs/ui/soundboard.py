@@ -12,6 +12,7 @@ from consola_obs import constantes as C
 from consola_obs import rutas as R
 from consola_obs import configuracion as mod_configuracion
 from consola_obs import utilidades as mod_utilidades
+from consola_obs.nucleo import secciones as mod_secciones
 from consola_obs.audio import reproduccion as mod_audio_reproduccion
 from consola_obs.ui import dibujo as mod_ui_dibujo
 from consola_obs.ui import pintura as mod_ui_pintura
@@ -47,6 +48,11 @@ def asignar_sonido(indice):
         "imagen": datos_previos.get("imagen"),
         "color": datos_previos.get("color"),
     }
+    # Cambiar el sonido no debe sacar al pad de su sección ni de favoritos
+    # (el nivel/volumen sí se descartan a propósito: eran del sonido viejo).
+    for clave in (mod_secciones.CLAVE_SECCION, mod_secciones.CLAVE_FAVORITO):
+        if clave in datos_previos:
+            E.config_soundboard[str(indice)][clave] = datos_previos[clave]
 
     mod_configuracion.guardar_config_soundboard()
     construir_soundboard()
@@ -135,6 +141,13 @@ def _abrir_menu_contextual_pad(indice, event):
             m.separador()
             m.bloque(lambda marco: _bloque_volumen_pad(indice, marco))
         m.separador()
+        if tiene_sonido:
+            es_fav = mod_secciones.es_favorito(datos)
+            m.item(None, "Quitar de favoritos" if es_fav else "Agregar a favoritos",
+                   "☆  Quitar de favoritos" if es_fav else "★  Agregar a favoritos",
+                   lambda: _alternar_favorito_pad(indice))
+            m.flyout(None, "Mover a sección", "📂  Mover a sección",
+                     lambda panel: _llenar_menu_mover_pad(panel, indice))
         m.flyout_colores("menu/menu_etiqueta.svg", "Color de etiqueta",
                          "🏷  Color de etiqueta", E.PALETA_ETIQUETAS,
                          color_actual,
@@ -346,7 +359,7 @@ def _soltar_arrastre_pad(indice, event):
         mod_audio_reproduccion.reproducir_sonido(indice)
         return
     destino = _pad_bajo_puntero(event.x_root, event.y_root)
-    if destino is None or destino == indice:
+    if destino is None or destino == indice or not _mismo_grupo_pad(indice, destino):
         return
     _reordenar_pad(indice, destino)
 
@@ -370,6 +383,9 @@ def _reordenar_pad(indice_origen, indice_destino):
         E.config_soundboard[clave_d] = datos_o
     else:
         E.config_soundboard.pop(clave_d, None)
+    # Cada pad toma la sección del lugar al que va (si no, soltar un pad
+    # sobre uno de otra sección no se notaría).
+    mod_secciones.intercambiar_secciones(E.config_soundboard, indice_origen, indice_destino)
 
     for indice in (indice_origen, indice_destino):
         for clave in [c for c in E.miniaturas_cargadas if c[0] == indice]:
@@ -520,16 +536,11 @@ def _geometria_cara_placa(ancho, alto):
 
 def _geometria_cara_moderna(ancho, alto):
     """Caja (x0, y0, x1, y1) y radio de la cara de un pad del tema
-    Moderna: el interior del borde de _placa_moderna_tk. Las fórmulas
-    son las mismas que usa esa placa (margen de 1 px, grosor de borde y
-    radio proporcionales al lado), así que la imagen calza justo."""
-    ancho, alto = max(24, int(ancho)), max(24, int(alto))
-    lado = min(ancho, alto)
-    radio_placa = max(3, round(lado * 0.07))
-    grosor = max(2, round(lado * 0.016))
-    x0 = y0 = 1 + grosor
-    x1, y1 = ancho - 1 - grosor, alto - 1 - grosor
-    return (x0, y0, x1, y1), max(1, radio_placa - grosor)
+    Moderna: el interior del borde de la placa de cristal A1. Las medidas
+    salen de dibujo.geometria_cristal, la misma que usan la placa y el
+    reflejo, así la imagen calza justo."""
+    _grosor, _radio, caja, radio_cara = mod_ui_dibujo.geometria_cristal(ancho, alto)
+    return caja, radio_cara
 
 
 def _redimensionar_para_entrar(imagen, ancho_obj, alto_obj, radio=None):
@@ -638,6 +649,12 @@ def _refrescar_iluminacion_pad(indice):
     refrescar = E._refrescos_pads.get(indice)
     if refrescar is not None:
         refrescar()
+    # Copias del pad en el grupo Favoritos: se iluminan igual.
+    for copia in list(E._refrescos_pads_extra.get(indice, ())):
+        try:
+            copia()
+        except Exception:
+            pass
 
 
 def _fijar_pad_activo(indice):
@@ -877,6 +894,111 @@ def _refrescar_barra_progreso():
 
 
 
+# ---------------------------------------------------------------------
+# Agrupado por color DENTRO de cada sección (patch de pads agrupados por
+# color, adaptado al panel con secciones/favoritos/buscador). Cada color
+# arranca en fila nueva con una franja fina de su color. El índice del pad
+# no cambia; sólo cambia dónde se dibuja. Se apaga con
+# "agrupar_pads_por_color": false en config/config_interfaz.json.
+# ---------------------------------------------------------------------
+ALTO_SEPARADOR_GRUPO = 26
+COLOR_SEPARADOR_SIN_COLOR = "#4a5266"
+
+
+def _agrupar_por_color_activo():
+    cfg = getattr(E, "config_interfaz_previa", None) or {}
+    return bool(cfg.get("agrupar_por_color", cfg.get("agrupar_pads_por_color", True)))
+
+
+def _color_de_pad(indice):
+    datos = E.config_soundboard.get(str(indice))
+    color = datos.get("color") if isinstance(datos, dict) else None
+    return color or None
+
+
+def _grupos_color_de(indices, color_de=None, forzar=False):
+    """[(color | None, [indices])] para una lista dada de pads. Mismo
+    criterio que el agrupado original: orden de aparición del color, y al
+    final el grupo sin color (primero con sonido, después vacíos).
+    forzar=True agrupa aunque el usuario haya apagado las franjas (lo usa
+    el botón Ordenar por color)."""
+    if not forzar and not _agrupar_por_color_activo():
+        return [(None, list(indices))]
+    color_de = color_de or _color_de_pad
+    por_color, orden = {}, []
+    con_sonido, vacios = [], []
+    for i in indices:
+        color = color_de(i)
+        if color:
+            clave = color.lower()
+            if clave not in por_color:
+                por_color[clave] = (color, [])
+                orden.append(clave)
+            por_color[clave][1].append(i)
+        elif _pad_ocupado(i):
+            con_sonido.append(i)
+        else:
+            vacios.append(i)
+    grupos = [por_color[c] for c in orden]
+    resto = con_sonido + vacios
+    if resto:
+        grupos.append((None, resto))
+    return grupos
+
+
+def _grupos_de_pads():
+    """Agrupado por color sobre TODOS los pads (lo usa la grilla clásica
+    y los tests del feature original)."""
+    return _grupos_color_de(range(E.num_pads_soundboard))
+
+
+def _posiciones_de_grupos(grupos, columnas):
+    """-> ({indice: (fila, columna)}, [(fila_del_separador, color)]).
+    Cada grupo arranca en fila nueva; entre grupos va una fila angosta
+    para la franja separadora."""
+    columnas = max(1, columnas)
+    posiciones, separadores = {}, []
+    fila = 0
+    for n, (color, indices) in enumerate(grupos):
+        if n > 0:
+            separadores.append((fila, color))
+            fila += 1
+        for k, indice in enumerate(indices):
+            posiciones[indice] = (fila + k // columnas, k % columnas)
+        fila += -(-len(indices) // columnas)
+    return posiciones, separadores
+
+
+def _posiciones_pads(columnas):
+    return _posiciones_de_grupos(_grupos_de_pads(), columnas)
+
+
+def _mismo_grupo_pad(a, b):
+    if not _agrupar_por_color_activo():
+        return True
+    return (_color_de_pad(a) or "").lower() == (_color_de_pad(b) or "").lower()
+
+
+def _limpiar_separadores():
+    for w in getattr(E, "_separadores_pads", None) or []:
+        try:
+            w.destroy()
+        except Exception:
+            pass
+    E._separadores_pads = []
+
+
+def _crear_separadores(marco, separadores, columnas, limpiar=True):
+    if limpiar:
+        _limpiar_separadores()
+    for fila, color in separadores:
+        franja = tk.Frame(marco, bg=E.color_fondo_panel(), height=ALTO_SEPARADOR_GRUPO)
+        franja.grid(row=fila, column=0, columnspan=max(1, columnas), sticky="ew", padx=14)
+        tk.Frame(franja, bg=color or COLOR_SEPARADOR_SIN_COLOR, height=3).place(
+            relx=0, rely=0.5, relwidth=1.0, anchor="w")
+        E._separadores_pads.append(franja)
+
+
 def _columnas_disponibles():
     ancho_disponible = E.canvas_sb.winfo_width()
     # Huella real por columna: pad_ancho + padx 6 de cada lado (ver los
@@ -929,17 +1051,33 @@ def _reubicar_pads():
         mod_ui_ventana.actualizar_scroll_soundboard()
         return
     E._ultimas_columnas_pads["valor"] = columnas
-    for i in range(E.num_pads_soundboard):
-        celda = E._celdas_pads.get(i)
-        if celda is None:
+    # Cada grupo (Favoritos, cada sección, Sin sección) tiene su propia
+    # grilla; dentro de ella los colores vuelven a arrancar en fila nueva.
+    _limpiar_separadores()
+    for marco, celdas in E._grupos_sb:
+        indices = getattr(marco, "_indices_sb", None)
+        if indices is None:
+            for pos, celda in enumerate(celdas):
+                try:
+                    if not celda.winfo_exists():
+                        continue
+                except Exception:
+                    continue
+                celda.grid_forget()
+                celda.grid(row=pos // columnas, column=pos % columnas, padx=6, pady=6)
             continue
-        try:
-            if not celda.winfo_exists():
+        posiciones, separadores = _posiciones_de_grupos(
+            _grupos_color_de(indices), columnas)
+        _crear_separadores(marco, separadores, columnas, limpiar=False)
+        for i, celda in zip(indices, celdas):
+            fila, col = posiciones.get(i, (0, 0))
+            try:
+                if not celda.winfo_exists():
+                    continue
+            except Exception:
                 continue
-        except Exception:
-            continue
-        celda.grid_forget()
-        celda.grid(row=i // columnas, column=i % columnas, padx=6, pady=6)
+            celda.grid_forget()
+            celda.grid(row=fila, column=col, padx=6, pady=6)
     _repartir_columnas_grilla(columnas)
     mod_ui_ventana.actualizar_scroll_soundboard()
 
@@ -951,28 +1089,31 @@ def _repartir_columnas_grilla(columnas):
     ancho en vez de amontonarse a la izquierda con el resto a la
     derecha. Se resetean las columnas sobrantes de un layout anterior
     con más columnas para que no absorban espacio vacías."""
-    marco = getattr(E, "_marco_grid_sb", None)
-    try:
-        if marco is None or not marco.winfo_exists():
-            return
-    except Exception:
-        return
+    marcos = [m for m, _celdas in E._grupos_sb]
     # Resetea también las columnas de un layout anterior con más
     # columnas: una columna vacía con weight=1 absorbería espacio y
     # descentraría todo.
     previas = getattr(E, "_columnas_grilla_configuradas", 0) or 0
-    for c in range(max(previas, columnas)):
+    for marco in marcos:
         try:
-            marco.grid_columnconfigure(c, weight=1 if c < columnas else 0)
+            if not marco.winfo_exists():
+                continue
         except Exception:
-            pass
+            continue
+        for c in range(max(previas, columnas)):
+            try:
+                marco.grid_columnconfigure(c, weight=1 if c < columnas else 0)
+            except Exception:
+                pass
     E._columnas_grilla_configuradas = columnas
 
 
 def construir_soundboard():
     for widget in E.panel_soundboard.winfo_children():
         widget.destroy()
-    E._marco_grid_sb = None
+    E._grupos_sb = []
+    E._refrescos_pads_extra.clear()
+    _limpiar_separadores()
     # Ancho del panel = ancho del canvas desde el primer cuadro (ver
     # _al_redimensionar_soundboard): si no, el primer pintado sale con
     # el panel angosto hasta el primer resize.
@@ -995,24 +1136,62 @@ def construir_soundboard():
     pie_celda = 48
     alto_celda = ancho_imagen_pad_base + pie_celda
 
-    marco_grid = tk.Frame(E.panel_soundboard, bg=E.color_fondo_panel())
-    marco_grid.pack(fill="x")
-    E._marco_grid_sb = marco_grid
+    # Grupos a dibujar: Favoritos (copias), cada sección y "Sin sección".
+    # Sin secciones ni favoritos es UN grupo con todos los pads y sin
+    # encabezado, o sea el panel de siempre (ver nucleo/secciones.py).
+    grupos = mod_secciones.construir_grupos(
+        E.num_pads_soundboard, E.config_soundboard, E.secciones_sb,
+        E.secciones_ocultas_sb, E.texto_busqueda_sb,
+        orden=getattr(E, "orden_grupos_sb", None))
+    cuentas = mod_secciones.contar_por_grupo(
+        E.num_pads_soundboard, E.config_soundboard, E.secciones_sb)
     E._columnas_grilla_configuradas = 0
-    _repartir_columnas_grilla(columnas)
-
     E._celdas_pads.clear()
     E._canvas_pads.clear()
     E._refrescos_pads.clear()
 
-    for i in range(E.num_pads_soundboard):
-        fila = i // columnas
-        col = i % columnas
+    plan = []   # (indice, marco, celdas, fila, col, es_copia, color_seccion)
+    for grupo in grupos:
+        marco_grupo = tk.Frame(E.panel_soundboard, bg=E.color_fondo_panel())
+        marco_grupo.pack(fill="x")
+        if grupo["encabezado"] and E.lineas_secciones_sb:
+            _crear_encabezado_seccion(marco_grupo, grupo, cuentas)
+        marco_grid = tk.Frame(marco_grupo, bg=E.color_fondo_panel())
+        marco_grid.pack(fill="x")
+        indices_grupo = list(grupo["indices"])
+        marco_grid._indices_sb = indices_grupo
+        celdas_grupo = []
+        E._grupos_sb.append((marco_grid, celdas_grupo))
+        # Dentro de la sección, cada color arranca en fila nueva.
+        posiciones, separadores = _posiciones_de_grupos(
+            _grupos_color_de(indices_grupo), columnas)
+        _crear_separadores(marco_grid, separadores, columnas, limpiar=False)
+        # El color de la sección tiñe los pads que no traen color propio.
+        color_sec = grupo["color"] if grupo["id"] not in (
+            mod_secciones.ID_LIBRE, mod_secciones.ID_FAVORITOS) else None
+        for i in indices_grupo:
+            fila, col = posiciones.get(i, (0, 0))
+            plan.append((i, marco_grid, celdas_grupo, fila, col, grupo["copia"],
+                         color_sec if not grupo["copia"] else None))
+    _repartir_columnas_grilla(columnas)
+    if not grupos:
+        _mostrar_aviso_vacio_sb()
+
+    for i, marco_grid, celdas_grupo, fila, col, es_copia, color_sec in plan:
 
         datos = E.config_soundboard.get(str(i))
         tiene_sonido = bool(datos and datos.get("archivo"))
 
+        # Color propio del pad; si no tiene, el de su sección. En la copia
+        # de Favoritos se usa el color propio o el de SU sección real.
         color_etiqueta_pad = datos.get("color") if datos else None
+        if not color_etiqueta_pad and tiene_sonido:
+            if es_copia:
+                _sid = mod_secciones.seccion_de_pad(E.config_soundboard, i, E.secciones_sb)
+                _sec = mod_secciones.buscar_seccion(E.secciones_sb, _sid) if _sid else None
+                color_etiqueta_pad = _sec["color"] if _sec else None
+            else:
+                color_etiqueta_pad = color_sec
         # La celda ya no es una "tarjeta" gris: es transparente contra el
         # panel, así lo único que se ve es la placa de vidrio del pad.
         # El color de la etiqueta YA NO se pinta acá afuera (eso se veía
@@ -1025,15 +1204,19 @@ def construir_soundboard():
         )
         celda.grid(row=fila, column=col, padx=6, pady=6)
         celda.grid_propagate(False)
-        celda.indice_pad = i
-        E._celdas_pads[i] = celda
-        # Clic izquierdo sostenido y arrastrado = mover el pad de lugar
-        # (soltarlo sobre otro pad los intercambia); clic simple sin
-        # arrastre = reproducir. Clic derecho = menú con el resto de las
-        # acciones.
-        celda.bind("<ButtonPress-1>", lambda e, idx=i: _iniciar_arrastre_pad(idx, e))
-        celda.bind("<B1-Motion>", lambda e, idx=i: _mover_arrastre_pad(idx, e))
-        celda.bind("<ButtonRelease-1>", lambda e, idx=i: _soltar_arrastre_pad(idx, e))
+        celdas_grupo.append(celda)
+        if not es_copia:
+            celda.indice_pad = i
+            E._celdas_pads[i] = celda
+            # Clic izquierdo sostenido y arrastrado = mover el pad de lugar
+            # (soltarlo sobre otro pad los intercambia); clic simple sin
+            # arrastre = reproducir. Clic derecho = menú con el resto de las
+            # acciones.
+            celda.bind("<ButtonPress-1>", lambda e, idx=i: _iniciar_arrastre_pad(idx, e))
+            celda.bind("<B1-Motion>", lambda e, idx=i: _mover_arrastre_pad(idx, e))
+            celda.bind("<ButtonRelease-1>", lambda e, idx=i: _soltar_arrastre_pad(idx, e))
+        # La copia de Favoritos NO lleva indice_pad: no es destino de un
+        # arrastre (soltar un pad sobre ella no hace nada).
         celda.bind("<Button-3>", lambda e, idx=i: _abrir_menu_contextual_pad(idx, e))
 
         ancho_imagen_pad = ancho_celda - 12
@@ -1091,7 +1274,10 @@ def construir_soundboard():
             f(hover=estado["hover"], presionado=estado["presionado"],
               reproduciendo=(E._sesion_reproduccion.get("indice") == idx))
 
-        E._refrescos_pads[i] = _refrescar_pad
+        if es_copia:
+            E._refrescos_pads_extra.setdefault(i, []).append(_refrescar_pad)
+        else:
+            E._refrescos_pads[i] = _refrescar_pad
 
         if _pintar_placa is not None:
             pad_canvas.bind("<Enter>", lambda e, r=_refrescar_pad: r(hover=True))
@@ -1115,7 +1301,12 @@ def construir_soundboard():
             caja_cara_img, radio_cara_img = _geometria_cara_placa(ancho_imagen_pad, alto_pad_principal)
         ancho_cara_img = max(1, round(caja_cara_img[2] - caja_cara_img[0]))
         alto_cara_img = max(1, round(caja_cara_img[3] - caja_cara_img[1]))
-        E._canvas_pads[i] = (pad_canvas, tuple(caja_cara_img), radio_cara_img)
+        if es_copia:
+            # Si el original está oculto (sección apagada), la barra de
+            # progreso igual se ve en la copia; si no, manda el original.
+            E._canvas_pads.setdefault(i, (pad_canvas, tuple(caja_cara_img), radio_cara_img))
+        else:
+            E._canvas_pads[i] = (pad_canvas, tuple(caja_cara_img), radio_cara_img)
         miniatura = (
             cargar_miniatura(i, ruta_imagen, (ancho_cara_img, alto_cara_img), radio_cara_img)
             if ruta_imagen else None
@@ -1124,24 +1315,46 @@ def construir_soundboard():
         if miniatura is not None:
             pad_canvas.create_image(caja_cara_img[0], caja_cara_img[1], anchor="nw", image=miniatura)
         else:
-            # Antes se dibujaba el glifo de fuente "▶": la mayoría de las
-            # tipografías no lo centran dentro de su propio cuadro de
-            # letra (le sobra aire de un lado), así que a simple vista se
-            # veía corrido. Acá el triángulo se arma a mano con un
-            # polígono cuya caja envolvente sí queda perfectamente
-            # centrada en el pad, sin depender de cómo cada fuente
-            # decida dibujar el carácter.
-            cx = ancho_imagen_pad / 2
-            cy = alto_pad_principal / 2
-            lado_pad = min(ancho_imagen_pad, alto_pad_principal)
-            medio_alto_tri = lado_pad * 0.17
-            medio_ancho_tri = medio_alto_tri * 0.85
-            pad_canvas.create_polygon(
-                cx - medio_ancho_tri, cy - medio_alto_tri,
-                cx - medio_ancho_tri, cy + medio_alto_tri,
-                cx + medio_ancho_tri, cy,
-                fill=("#eaf4ff" if tiene_sonido else "#55637d"), outline=""
-            )
+            # El triángulo se arma a mano (no con el glifo "▶": la mayoría
+            # de las tipografías no lo centran en su caja de letra).
+            icono_play = None
+            if E.es_moderna():
+                icono_play = mod_ui_dibujo._icono_play_tk(
+                    ancho_imagen_pad, alto_pad_principal,
+                    color_etiqueta_pad or acento_pad, tiene_sonido)
+            if icono_play is not None:
+                pad_canvas.imagen_play = icono_play
+                pad_canvas.create_image(0, 0, anchor="nw", image=icono_play)
+            else:
+                cx = ancho_imagen_pad / 2
+                cy = alto_pad_principal / 2
+                lado_pad = min(ancho_imagen_pad, alto_pad_principal)
+                medio_alto_tri = lado_pad * 0.17
+                medio_ancho_tri = medio_alto_tri * 0.85
+                # Mismo ajuste que _imagen_icono_play: centrar el
+                # baricentro, no la caja, para que no se vea corrido a la
+                # izquierda.
+                dx = medio_ancho_tri / 3.0
+                pad_canvas.create_polygon(
+                    cx + dx - medio_ancho_tri, cy - medio_alto_tri,
+                    cx + dx - medio_ancho_tri, cy + medio_alto_tri,
+                    cx + dx + medio_ancho_tri, cy,
+                    fill=("#eaf4ff" if tiene_sonido else "#55637d"), outline=""
+                )
+        if E.es_moderna():
+            # Reflejo de vidrio ENCIMA de la miniatura/ícono: es lo único
+            # con color fuerte del diseño (la placa es casi transparente).
+            reflejo = mod_ui_dibujo._reflejo_cristal_tk(
+                ancho_imagen_pad, alto_pad_principal,
+                color_etiqueta_pad or acento_pad, fuerte=(miniatura is None))
+            if reflejo is not None:
+                pad_canvas.imagen_reflejo = reflejo
+                pad_canvas.create_image(0, 0, anchor="nw", image=reflejo)
+        if not es_copia and mod_secciones.es_favorito(datos):
+            # Marca discreta de favorito en el pad original.
+            pad_canvas.create_text(
+                ancho_imagen_pad * 0.17, alto_pad_principal * 0.17, text="★",
+                fill=mod_secciones.COLOR_FAVORITOS, font=(E.FUENTE_UI, 11, "bold"))
 
         def _al_presionar(e, idx=i, r=_refrescar_pad):
             r(presionado=True)
@@ -1151,9 +1364,19 @@ def construir_soundboard():
             r(presionado=False, hover=True)
             _soltar_arrastre_pad(idx, e)
 
-        pad_canvas.bind("<ButtonPress-1>", _al_presionar)
-        pad_canvas.bind("<B1-Motion>", lambda e, idx=i: _mover_arrastre_pad(idx, e))
-        pad_canvas.bind("<ButtonRelease-1>", _al_soltar)
+        def _al_soltar_copia(e, idx=i, r=_refrescar_pad, cv=pad_canvas):
+            r(presionado=False, hover=True)
+            # Sólo reproduce si se soltó dentro del pad (como un botón).
+            if 0 <= e.x <= cv.winfo_width() and 0 <= e.y <= cv.winfo_height():
+                mod_audio_reproduccion.reproducir_sonido(idx)
+
+        if es_copia:
+            pad_canvas.bind("<ButtonPress-1>", lambda e, r=_refrescar_pad: r(presionado=True))
+            pad_canvas.bind("<ButtonRelease-1>", _al_soltar_copia)
+        else:
+            pad_canvas.bind("<ButtonPress-1>", _al_presionar)
+            pad_canvas.bind("<B1-Motion>", lambda e, idx=i: _mover_arrastre_pad(idx, e))
+            pad_canvas.bind("<ButtonRelease-1>", _al_soltar)
         pad_canvas.bind("<Button-3>", lambda e, idx=i: _abrir_menu_contextual_pad(idx, e))
 
         # La etiqueta mide SIEMPRE lo mismo (alto fijo de 2 renglones,
@@ -1181,27 +1404,69 @@ def construir_soundboard():
             height=RENGLONES_NOMBRE_PAD,
         )
         etiqueta_nombre_pad.pack(pady=(0, 4))
-        etiqueta_nombre_pad.bind("<ButtonPress-1>", lambda e, idx=i: _iniciar_arrastre_pad(idx, e))
-        etiqueta_nombre_pad.bind("<B1-Motion>", lambda e, idx=i: _mover_arrastre_pad(idx, e))
-        etiqueta_nombre_pad.bind("<ButtonRelease-1>", lambda e, idx=i: _soltar_arrastre_pad(idx, e))
+        if es_copia:
+            etiqueta_nombre_pad.bind(
+                "<ButtonRelease-1>", lambda e, idx=i: mod_audio_reproduccion.reproducir_sonido(idx))
+        else:
+            etiqueta_nombre_pad.bind("<ButtonPress-1>", lambda e, idx=i: _iniciar_arrastre_pad(idx, e))
+            etiqueta_nombre_pad.bind("<B1-Motion>", lambda e, idx=i: _mover_arrastre_pad(idx, e))
+            etiqueta_nombre_pad.bind("<ButtonRelease-1>", lambda e, idx=i: _soltar_arrastre_pad(idx, e))
         etiqueta_nombre_pad.bind("<Button-3>", lambda e, idx=i: _abrir_menu_contextual_pad(idx, e))
 
     # ------------------------------------------------------------------
     # BOTONES DEL PIE: "Detectar sonidos" (crea un pad por cada audio
-    # nuevo de la carpeta Sondidos_pad) y "Agregar pad". Antes eran un
-    # link chico y una barra gigante de 76 px; ahora van en una misma
-    # fila, del mismo alto y con el mismo estilo.
+    # nuevo de la carpeta Sondidos_pad), "Ordenar por color" (pone juntos
+    # los pads del mismo color) y "Agregar pad". Van en una misma fila,
+    # del mismo alto y con el mismo estilo.
     # ------------------------------------------------------------------
     marco_botones = tk.Frame(E.panel_soundboard, bg=E.color_fondo_panel())
     marco_botones.pack(fill="x", padx=10, pady=(4, 10))
-    marco_botones.columnconfigure(0, weight=1, uniform="pie")
-    marco_botones.columnconfigure(1, weight=1, uniform="pie")
+    for col in range(3):
+        marco_botones.columnconfigure(col, weight=1, uniform="pie")
     mod_ui_pintura.BotonPintado(
         marco_botones, "DETECTAR SONIDOS", lambda: detectar_sonidos_carpeta(avisar=True)
-    ).grid(row=0, column=0, sticky="ew", padx=(0, 5))
+    ).grid(row=0, column=0, sticky="ew", padx=(0, 3))
+    mod_ui_pintura.BotonPintado(
+        marco_botones, "ORDENAR POR COLOR", ordenar_pads_por_color
+    ).grid(row=0, column=1, sticky="ew", padx=3)
     mod_ui_pintura.BotonPintado(
         marco_botones, "AGREGAR PAD", agregar_pad_soundboard, primario=True
-    ).grid(row=0, column=1, sticky="ew", padx=(5, 0))
+    ).grid(row=0, column=2, sticky="ew", padx=(3, 0))
+
+
+def ordenar_pads_por_color():
+    """Reordena los DATOS de los pads para que los del mismo color queden
+    juntos en la grilla (el botón «Ordenar por color» del pie). El sonido y
+    las propiedades de cada pad viajan con él: cambia su posición, no su
+    contenido. Usa el color propio del pad y, si no tiene, el de su sección.
+    Devuelve True si hubo cambios."""
+    total = E.num_pads_soundboard
+    cfg = E.config_soundboard
+
+    def color_orden(i):
+        color = _color_de_pad(i)
+        if color:
+            return color
+        sid = mod_secciones.seccion_de_pad(cfg, i, E.secciones_sb)
+        sec = mod_secciones.buscar_seccion(E.secciones_sb, sid) if sid else None
+        return sec.get("color") if sec else None
+
+    grupos = _grupos_color_de(range(total), color_orden, forzar=True)
+    orden = [i for _color, indices in grupos for i in indices]
+    if orden == list(range(total)):
+        return False
+    copia = dict(cfg)
+    for destino, origen in enumerate(orden):
+        clave_o, clave_d = str(origen), str(destino)
+        if clave_o in copia:
+            cfg[clave_d] = copia[clave_o]
+        else:
+            cfg.pop(clave_d, None)
+    E.miniaturas_cargadas.clear()
+    E._ultimas_columnas_pads["valor"] = None
+    mod_configuracion.guardar_config_soundboard()
+    construir_soundboard()
+    return True
 
 
 def agregar_pad_soundboard():
@@ -1343,3 +1608,481 @@ def detectar_sonidos_carpeta(avisar=True):
                 "No hay sonidos ni imágenes nuevas en las carpetas."
             )
     return nuevos
+
+
+# ======================================================================
+# SECCIONES, FAVORITOS Y BUSCADOR (lógica pura en nucleo/secciones.py)
+# ======================================================================
+_trabajo_busqueda = {"id": None}
+_gestor_secciones = {"win": None}
+
+
+def _guardar_prefs_secciones():
+    """Guarda secciones, líneas, ocultas y orden en config_interfaz.json."""
+    mod_configuracion.guardar_config_interfaz(mod_secciones.preferencias_a_config(
+        E.secciones_sb, E.lineas_secciones_sb, E.secciones_ocultas_sb,
+        getattr(E, "orden_grupos_sb", None)))
+
+
+def _aplicar_cambio_secciones(pads=False):
+    """Persiste y redibuja. pads=True si cambió algún pad (sección/favorito)."""
+    if pads:
+        mod_configuracion.guardar_config_soundboard()
+    _guardar_prefs_secciones()
+    construir_soundboard()
+
+
+def _mostrar_aviso_vacio_sb():
+    if mod_secciones.normalizar(E.texto_busqueda_sb):
+        texto = "Sin resultados para «%s»" % E.texto_busqueda_sb.strip()
+    else:
+        texto = "Todo está oculto. Usá ☰ para mostrar secciones."
+    tk.Label(E.panel_soundboard, text=texto, bg=E.color_fondo_panel(), fg="#8fa0bd",
+             font=(E.FUENTE_UI, 10)).pack(pady=30)
+
+
+def _crear_encabezado_seccion(padre, grupo, cuentas):
+    """Línea de sección: marca de color, nombre, cantidad y una línea
+    horizontal del color de la sección que ocupa el resto del ancho.
+    Clic derecho = menú de la sección."""
+    fondo = E.color_fondo_panel()
+    color = grupo["color"]
+    marco = tk.Frame(padre, bg=fondo)
+    marco.pack(fill="x", padx=10, pady=(10, 0))
+    marca = tk.Frame(marco, bg=color, width=4, height=14)
+    marca.pack(side="left", padx=(0, 8))
+    etiqueta = tk.Label(marco, text=grupo["nombre"], bg=fondo,
+                        fg=mod_ui_dibujo._mezclar_hex(color, "#ffffff", 0.35),
+                        font=(E.FUENTE_UI, 10, "bold"))
+    etiqueta.pack(side="left")
+    cuenta = tk.Label(marco, text="  %d" % cuentas.get(grupo["id"], 0), bg=fondo,
+                      fg="#7f8aa3", font=(E.FUENTE_UI, 9))
+    cuenta.pack(side="left")
+    linea = tk.Frame(marco, bg=mod_ui_dibujo._mezclar_hex(fondo, color, 0.7), height=2)
+    linea.pack(side="left", fill="x", expand=True, padx=(10, 0))
+    for w in (marco, marca, etiqueta, cuenta, linea):
+        w.bind("<Button-3>", lambda e, g=grupo: _abrir_menu_encabezado(g, e))
+
+
+# ----------------------------------------------------------------------
+# Acciones sobre secciones
+# ----------------------------------------------------------------------
+def _color_nueva_seccion():
+    paleta = [c for c in E.PALETA_ETIQUETAS if c]
+    return paleta[len(E.secciones_sb) % len(paleta)]
+
+
+def _nueva_seccion(nombre=None, reconstruir=True):
+    """Crea una sección (pidiendo el nombre si no viene). Devuelve la
+    sección o None si se canceló o el nombre quedó vacío."""
+    if nombre is None:
+        nombre = simpledialog.askstring(
+            "Nueva sección", "Nombre de la sección (ej: Risas, Miedo, Memes):",
+            parent=E.ventana)
+        if nombre is None:
+            return None
+    nueva = mod_secciones.agregar(E.secciones_sb, nombre, _color_nueva_seccion())
+    if nueva is None:
+        return None
+    if reconstruir:
+        _aplicar_cambio_secciones()
+    else:
+        _guardar_prefs_secciones()
+    return nueva
+
+
+def _renombrar_seccion(sid, nombre=None):
+    sec = mod_secciones.buscar_seccion(E.secciones_sb, sid)
+    if sec is None:
+        return
+    if nombre is None:
+        nombre = simpledialog.askstring(
+            "Renombrar sección", "Nuevo nombre:", initialvalue=sec["nombre"], parent=E.ventana)
+        if nombre is None:
+            return
+    if mod_secciones.renombrar(E.secciones_sb, sid, nombre):
+        _aplicar_cambio_secciones()
+
+
+def _color_seccion(sid, color):
+    if mod_secciones.recolorear(E.secciones_sb, sid, color or mod_secciones.COLOR_SECCION_DEFECTO):
+        _aplicar_cambio_secciones()
+
+
+def _mover_seccion(sid, delta):
+    if mod_secciones.mover(E.secciones_sb, sid, delta):
+        _aplicar_cambio_secciones()
+
+
+def _eliminar_seccion(sid, confirmar=True):
+    sec = mod_secciones.buscar_seccion(E.secciones_sb, sid)
+    if sec is None:
+        return
+    n = sum(1 for d in E.config_soundboard.values()
+            if isinstance(d, dict) and d.get(mod_secciones.CLAVE_SECCION) == sid)
+    if confirmar and not messagebox.askyesno(
+            "Eliminar sección",
+            "¿Eliminar la sección «%s»?\n\nLos %d sonido(s) NO se borran: quedan sin sección."
+            % (sec["nombre"], n)):
+        return
+    mod_secciones.eliminar(E.secciones_sb, E.config_soundboard, sid)
+    E.secciones_ocultas_sb.discard(sid)
+    _aplicar_cambio_secciones(pads=True)
+
+
+def _alternar_lineas():
+    E.lineas_secciones_sb = not E.lineas_secciones_sb
+    _aplicar_cambio_secciones()
+
+
+def _alternar_lineas_color():
+    """Prende/apaga las franjas que dividen los pads por color (☰ del
+    panel de Efectos). Con las franjas apagadas la grilla vuelve a ser
+    plana, igual que antes del agrupado por color."""
+    cfg = getattr(E, "config_interfaz_previa", None)
+    if not isinstance(cfg, dict):
+        cfg = {}
+        E.config_interfaz_previa = cfg
+    nuevo = not _agrupar_por_color_activo()
+    cfg["agrupar_pads_por_color"] = nuevo
+    mod_configuracion.guardar_config_interfaz({"agrupar_pads_por_color": nuevo})
+    construir_soundboard()
+
+
+def _alternar_visibilidad(gid):
+    if gid in E.secciones_ocultas_sb:
+        E.secciones_ocultas_sb.discard(gid)
+    else:
+        E.secciones_ocultas_sb.add(gid)
+    _aplicar_cambio_secciones()
+
+
+def _mostrar_todas():
+    E.secciones_ocultas_sb.clear()
+    _aplicar_cambio_secciones()
+
+
+def _orden_grupos_actual():
+    return mod_secciones.normalizar_orden(getattr(E, "orden_grupos_sb", None))
+
+
+def _etiqueta_orden(orden):
+    nombres = {
+        mod_secciones.ID_FAVORITOS: "Favoritos",
+        mod_secciones.CLAVE_ORDEN_SECCIONES: "Secciones",
+        mod_secciones.ID_LIBRE: "Sin sección",
+    }
+    return " → ".join(nombres[x] for x in mod_secciones.normalizar_orden(orden))
+
+
+def _elegir_orden(orden):
+    E.orden_grupos_sb = mod_secciones.normalizar_orden(orden)
+    _aplicar_cambio_secciones()
+
+
+def _solo_sin_seccion_activo():
+    """¿Está activo el modo «sólo Sin sección, el resto se busca»?"""
+    return (mod_secciones.orden_es(getattr(E, "orden_grupos_sb", None),
+                                   mod_secciones.ORDEN_SIN_SECCION_PRIMERO)
+            and mod_secciones.ID_CON_SECCION in E.secciones_ocultas_sb
+            and mod_secciones.ID_FAVORITOS in E.secciones_ocultas_sb)
+
+
+def _alternar_solo_sin_seccion():
+    """Sin sección primero en la grilla; favoritos y secciones ocultos,
+    pero TODOS siguen apareciendo en el buscador (por nombre de pad o de
+    sección). Es el atajo que pidió el usuario para «ordenar» el panel."""
+    if _solo_sin_seccion_activo():
+        E.orden_grupos_sb = mod_secciones.ORDEN_DEFAULT
+        E.secciones_ocultas_sb.discard(mod_secciones.ID_CON_SECCION)
+        E.secciones_ocultas_sb.discard(mod_secciones.ID_FAVORITOS)
+    else:
+        E.orden_grupos_sb = mod_secciones.ORDEN_SIN_SECCION_PRIMERO
+        E.secciones_ocultas_sb.add(mod_secciones.ID_CON_SECCION)
+        E.secciones_ocultas_sb.add(mod_secciones.ID_FAVORITOS)
+    _aplicar_cambio_secciones()
+
+
+# ----------------------------------------------------------------------
+# Acciones sobre pads
+# ----------------------------------------------------------------------
+def _alternar_favorito_pad(indice):
+    if mod_secciones.alternar_favorito(E.config_soundboard, indice) is None:
+        return
+    _aplicar_cambio_secciones(pads=True)
+
+
+def _mover_pad_a_seccion(indice, sid, reconstruir=True):
+    if mod_secciones.asignar_seccion(E.config_soundboard, indice, sid) and reconstruir:
+        _aplicar_cambio_secciones(pads=True)
+
+
+def _mover_pad_a_seccion_nueva(indice):
+    nueva = _nueva_seccion(reconstruir=False)
+    if nueva is not None:
+        _mover_pad_a_seccion(indice, nueva["id"], reconstruir=False)
+        _aplicar_cambio_secciones(pads=True)
+
+
+def _llenar_menu_mover_pad(panel, indice):
+    """Contenido del submenú 'Mover a sección' del clic derecho de un pad."""
+    actual = mod_secciones.seccion_de_pad(E.config_soundboard, indice, E.secciones_sb)
+    panel.item(None, "Sin sección", ("✓  " if actual is None else "     ") + "Sin sección",
+               lambda: _mover_pad_a_seccion(indice, None))
+    for sec in E.secciones_sb:
+        marca = "✓  " if sec["id"] == actual else "     "
+        panel.item(None, sec["nombre"], marca + sec["nombre"],
+                   lambda sid=sec["id"]: _mover_pad_a_seccion(indice, sid))
+    panel.separador()
+    panel.item(None, "Nueva sección…", "＋  Nueva sección…",
+               lambda: _mover_pad_a_seccion_nueva(indice))
+
+
+# ----------------------------------------------------------------------
+# Menús: ☰ del título y clic derecho en una línea de sección
+# ----------------------------------------------------------------------
+def _abrir_menu_secciones(event=None):
+    """Menú del botón ☰ de EFECTOS DE SONIDO (igual que el ≡ de Fuentes):
+    mostrar/ocultar las líneas, mostrar/ocultar cada sección y gestionarlas."""
+    if event is None:
+        return
+    cuentas = mod_secciones.contar_por_grupo(
+        E.num_pads_soundboard, E.config_soundboard, E.secciones_sb)
+
+    def _construir(m):
+        def _check(texto, marcada, accion):
+            m.item("menu/menu_check_on.svg" if marcada else "menu/menu_check_off.svg",
+                   texto, ("☑ " if marcada else "☐ ") + texto, accion)
+
+        _check("Mostrar líneas de sección", E.lineas_secciones_sb, _alternar_lineas)
+        _check("Mostrar líneas de división por color",
+               _agrupar_por_color_activo(), _alternar_lineas_color)
+        m.separador()
+        _check("Solo Sin sección (el resto se busca)",
+               _solo_sin_seccion_activo(), _alternar_solo_sin_seccion)
+
+        def _llenar_orden(panel):
+            def _check_orden(texto, marcada, accion):
+                panel.item("menu/menu_check_on.svg" if marcada else "menu/menu_check_off.svg",
+                           texto, ("☑ " if marcada else "☐ ") + texto, accion)
+            for opcion in mod_secciones.ORDENES_PREDEFINIDOS:
+                _check_orden(_etiqueta_orden(opcion),
+                             _orden_grupos_actual() == opcion,
+                             lambda o=opcion: _elegir_orden(o))
+
+        m.flyout(None, "Orden de los grupos", "↕  Orden de los grupos",
+                 llenar=_llenar_orden)
+        m.separador()
+        _check("Favoritos (%d)" % cuentas[mod_secciones.ID_FAVORITOS],
+               mod_secciones.ID_FAVORITOS not in E.secciones_ocultas_sb,
+               lambda: _alternar_visibilidad(mod_secciones.ID_FAVORITOS))
+        _check("Con sección (%d) · se buscan" % mod_secciones.contar_con_seccion(
+            E.num_pads_soundboard, E.config_soundboard, E.secciones_sb),
+               mod_secciones.ID_CON_SECCION not in E.secciones_ocultas_sb,
+               lambda: _alternar_visibilidad(mod_secciones.ID_CON_SECCION))
+        for sec in E.secciones_sb:
+            _check("%s (%d)" % (sec["nombre"], cuentas.get(sec["id"], 0)),
+                   sec["id"] not in E.secciones_ocultas_sb,
+                   lambda sid=sec["id"]: _alternar_visibilidad(sid))
+        _check("Sin sección (%d) · se buscan" % cuentas[mod_secciones.ID_LIBRE],
+               mod_secciones.ID_LIBRE not in E.secciones_ocultas_sb,
+               lambda: _alternar_visibilidad(mod_secciones.ID_LIBRE))
+        m.separador()
+        m.item(None, "Mostrar todas", "Mostrar todas", _mostrar_todas)
+        m.item(None, "Gestionar secciones…", "✎  Gestionar secciones…", _abrir_gestor_secciones)
+
+    mod_menu_moderno.abrir(event, _construir)
+
+
+def _abrir_menu_encabezado(grupo, event):
+    gid = grupo["id"]
+    es_real = mod_secciones.buscar_seccion(E.secciones_sb, gid) is not None
+
+    def _construir(m):
+        if es_real:
+            m.item(None, "Renombrar…", "✏  Renombrar…", lambda: _renombrar_seccion(gid))
+            m.flyout_colores(None, "Color de la sección", "🏷  Color de la sección",
+                             E.PALETA_ETIQUETAS, grupo["color"],
+                             lambda color: _color_seccion(gid, color))
+            m.separador()
+            m.item(None, "Subir", "↑  Subir", lambda: _mover_seccion(gid, -1))
+            m.item(None, "Bajar", "↓  Bajar", lambda: _mover_seccion(gid, +1))
+            m.separador()
+        m.item(None, "Ocultar esta sección", "🙈  Ocultar esta sección",
+               lambda: _alternar_visibilidad(gid))
+        if es_real:
+            m.item("menu/menu_eliminar.svg", "Eliminar sección…", "🗑  Eliminar sección…",
+                   lambda: _eliminar_seccion(gid))
+        m.separador()
+        m.item(None, "Gestionar secciones…", "✎  Gestionar secciones…", _abrir_gestor_secciones)
+
+    mod_menu_moderno.abrir(event, _construir)
+
+
+# ----------------------------------------------------------------------
+# Ventana "Gestionar secciones"
+# ----------------------------------------------------------------------
+def _abrir_gestor_secciones():
+    """Alta, nombre, color, orden y baja de secciones en una sola ventana."""
+    previa = _gestor_secciones.get("win")
+    try:
+        if previa is not None and previa.winfo_exists():
+            previa.lift()
+            previa.focus_force()
+            return
+    except Exception:
+        pass
+    win = tk.Toplevel(E.ventana)
+    _gestor_secciones["win"] = win
+    win.title("Secciones de efectos")
+    win.configure(bg=C.COLOR_MENU_FONDO)
+    win.minsize(380, 260)
+    try:
+        win.transient(E.ventana)
+    except Exception:
+        pass
+    fondo, texto = C.COLOR_MENU_FONDO, C.COLOR_MENU_TEXTO
+
+    tk.Label(win, text="Agrupá tus sonidos por nombre y color (Risas, Miedo, Memes…).\n"
+                       "Después asignalos con clic derecho en un pad ▸ Mover a sección.",
+             bg=fondo, fg="#8fa0bd", font=(E.FUENTE_UI, 9), justify="left"
+             ).pack(fill="x", padx=14, pady=(12, 6))
+    lista = tk.Frame(win, bg=fondo)
+    lista.pack(fill="both", expand=True, padx=14, pady=4)
+
+    def _pintar():
+        for w in lista.winfo_children():
+            w.destroy()
+        if not E.secciones_sb:
+            tk.Label(lista, text="(Todavía no hay secciones)", bg=fondo, fg="#8fa0bd",
+                     font=(E.FUENTE_UI, 9)).pack(anchor="w", pady=6)
+        for sec in list(E.secciones_sb):
+            _fila(sec)
+
+    def _fila(sec):
+        sid = sec["id"]
+        fila = tk.Frame(lista, bg=fondo)
+        fila.pack(fill="x", pady=2)
+        muestra = tk.Label(fila, bg=sec["color"], width=3, cursor="hand2")
+        muestra.pack(side="left", padx=(0, 8), ipady=4)
+
+        def _elegir_color(color, sid=sid):
+            _color_seccion(sid, color)
+            _pintar()
+        muestra.bind("<Button-1>", lambda e, s_=sec, f=_elegir_color: mod_menu_moderno.abrir(
+            e, lambda m: m.colores(E.PALETA_ETIQUETAS, s_["color"], f)))
+
+        var = tk.StringVar(value=sec["nombre"])
+        entrada = tk.Entry(fila, textvariable=var, bg="#141a22", fg="white",
+                           insertbackground="white", relief="flat", bd=0,
+                           highlightthickness=1, highlightbackground="#2a3448",
+                           highlightcolor=E.color_acento(), font=(E.FUENTE_UI, 10))
+        entrada.pack(side="left", fill="x", expand=True, ipady=4)
+
+        def _confirmar_nombre(_e=None, sid=sid, v=var):
+            # Sólo toca el modelo y el panel; no redibuja esta ventana (si
+            # no, se destruiría el botón sobre el que se acaba de hacer clic).
+            actual = mod_secciones.buscar_seccion(E.secciones_sb, sid)
+            if actual is not None and v.get().strip() and v.get().strip() != actual["nombre"]:
+                _renombrar_seccion(sid, v.get())
+        entrada.bind("<Return>", _confirmar_nombre)
+        entrada.bind("<FocusOut>", _confirmar_nombre)
+
+        def _boton(txt, accion):
+            b = tk.Label(fila, text=txt, bg="#1b2230", fg=texto, width=3, cursor="hand2",
+                         font=(E.FUENTE_UI, 10, "bold"))
+            b.pack(side="left", padx=(4, 0), ipady=3)
+            b.bind("<Button-1>", lambda e: (accion(), _pintar()))
+        _boton("↑", lambda sid=sid: _mover_seccion(sid, -1))
+        _boton("↓", lambda sid=sid: _mover_seccion(sid, +1))
+        _boton("✕", lambda sid=sid: _eliminar_seccion(sid))
+
+    pie = tk.Frame(win, bg=fondo)
+    pie.pack(fill="x", padx=14, pady=(6, 12))
+    nombre_nuevo = tk.StringVar()
+    entrada_nueva = tk.Entry(pie, textvariable=nombre_nuevo, bg="#141a22", fg="white",
+                             insertbackground="white", relief="flat", bd=0,
+                             highlightthickness=1, highlightbackground="#2a3448",
+                             highlightcolor=E.color_acento(), font=(E.FUENTE_UI, 10))
+    entrada_nueva.pack(side="left", fill="x", expand=True, ipady=4)
+
+    def _agregar(_e=None):
+        if _nueva_seccion(nombre_nuevo.get()) is not None:
+            nombre_nuevo.set("")
+            _pintar()
+        entrada_nueva.focus_set()
+    entrada_nueva.bind("<Return>", _agregar)
+    agregar = tk.Label(pie, text="＋ Agregar", bg=E.color_acento(), fg="white", cursor="hand2",
+                       font=(E.FUENTE_UI, 9, "bold"), padx=12)
+    agregar.pack(side="left", padx=(8, 0), ipady=5)
+    agregar.bind("<Button-1>", _agregar)
+    _pintar()
+    entrada_nueva.focus_set()
+
+
+# ----------------------------------------------------------------------
+# Buscador
+# ----------------------------------------------------------------------
+def _aplicar_busqueda(texto):
+    _trabajo_busqueda["id"] = None
+    if texto == E.texto_busqueda_sb:
+        return
+    E.texto_busqueda_sb = texto
+    construir_soundboard()
+    try:
+        E.canvas_sb.yview_moveto(0)
+    except Exception:
+        pass
+
+
+def _programar_busqueda(texto):
+    """Espera un instante a que se termine de tipear antes de redibujar."""
+    try:
+        if _trabajo_busqueda["id"] is not None:
+            E.ventana.after_cancel(_trabajo_busqueda["id"])
+        _trabajo_busqueda["id"] = E.ventana.after(200, lambda: _aplicar_busqueda(texto))
+    except Exception:
+        _aplicar_busqueda(texto)
+
+
+def construir_buscador(padre):
+    """Barra de búsqueda de Efectos: filtra en vivo por nombre de sonido y
+    por nombre de sección (sin importar mayúsculas ni tildes)."""
+    fondo_panel = E.color_fondo_panel()
+    marco = tk.Frame(padre, bg=fondo_panel)
+    caja = tk.Frame(marco, bg="#141a22", highlightthickness=1,
+                    highlightbackground="#2a3448", highlightcolor=E.color_acento())
+    caja.pack(fill="x", padx=10, pady=(8, 2))
+    tk.Label(caja, text="🔍", bg="#141a22", fg="#8fa0bd",
+             font=(E.FUENTE_UI, 9)).pack(side="left", padx=(8, 2))
+    var = tk.StringVar(value=E.texto_busqueda_sb)
+    entrada = tk.Entry(caja, textvariable=var, bg="#141a22", fg="white",
+                       insertbackground="white", relief="flat", bd=0,
+                       highlightthickness=0, font=(E.FUENTE_UI, 10))
+    entrada.pack(side="left", fill="x", expand=True, ipady=5)
+    borrar = tk.Label(caja, text="✕", bg="#141a22", fg="#8fa0bd", cursor="hand2",
+                      font=(E.FUENTE_UI, 10, "bold"))
+    sugerencia = tk.Label(entrada, text="Buscar sonido o sección…", bg="#141a22",
+                          fg="#6b7690", font=(E.FUENTE_UI, 10))
+    sugerencia.bind("<Button-1>", lambda e: entrada.focus_set())
+
+    def _al_cambiar(*_):
+        texto = var.get()
+        if texto:
+            sugerencia.place_forget()
+            borrar.pack(side="right", padx=(0, 8))
+        else:
+            sugerencia.place(x=2, rely=0.5, anchor="w")
+            borrar.pack_forget()
+        _programar_busqueda(texto)
+
+    borrar.bind("<Button-1>", lambda e: (var.set(""), entrada.focus_set()))
+    entrada.bind("<Escape>", lambda e: var.set(""))
+    var.trace_add("write", _al_cambiar)
+    # Estado inicial (el panel se reconstruye al redimensionar la ventana
+    # y el texto ya escrito se conserva).
+    if var.get():
+        borrar.pack(side="right", padx=(0, 8))
+    else:
+        sugerencia.place(x=2, rely=0.5, anchor="w")
+    return marco

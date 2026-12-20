@@ -408,8 +408,11 @@ def _imagen_placa(ancho, alto, acento=None, encendido=False, hover=False, presio
     mascara_ext = _mascara_redondeada((W, H), caja_ext, radio)
     color_marco_arriba, color_marco_abajo = C.COLOR_PLACA_MARCO_ARRIBA, C.COLOR_PLACA_MARCO_ABAJO
     if color_marco:
-        color_marco_arriba = _mezclar_hex(C.COLOR_PLACA_MARCO_ARRIBA, color_marco, 0.65)
-        color_marco_abajo = _mezclar_hex(C.COLOR_PLACA_MARCO_ABAJO, color_marco, 0.65)
+        # Antes el marco metálico ganaba el 35% del mezclado y lavaba el
+        # color del pad. Ahora manda el color del pad (85%) para que se
+        # distinga de un vistazo entre secciones/colores.
+        color_marco_arriba = _mezclar_hex(C.COLOR_PLACA_MARCO_ARRIBA, color_marco, 0.85)
+        color_marco_abajo = _mezclar_hex(C.COLOR_PLACA_MARCO_ABAJO, color_marco, 0.85)
     if color_resplandor:
         color_marco_arriba = color_resplandor
         color_marco_abajo = color_resplandor
@@ -424,11 +427,11 @@ def _imagen_placa(ancho, alto, acento=None, encendido=False, hover=False, presio
     # Cara del pad.
     color_arriba, color_abajo = C.COLOR_PLACA_CARA_ARRIBA, C.COLOR_PLACA_CARA_ABAJO
     if acento and encendido:
-        color_arriba = _mezclar_hex(C.COLOR_PLACA_CARA_ARRIBA, acento, 0.55)
-        color_abajo = _mezclar_hex(C.COLOR_PLACA_CARA_ABAJO, acento, 0.35)
+        color_arriba = _mezclar_hex(C.COLOR_PLACA_CARA_ARRIBA, acento, 0.70)
+        color_abajo = _mezclar_hex(C.COLOR_PLACA_CARA_ABAJO, acento, 0.50)
     elif acento:
-        color_arriba = _mezclar_hex(C.COLOR_PLACA_CARA_ARRIBA, acento, 0.22)
-        color_abajo = _mezclar_hex(C.COLOR_PLACA_CARA_ABAJO, acento, 0.14)
+        color_arriba = _mezclar_hex(C.COLOR_PLACA_CARA_ARRIBA, acento, 0.32)
+        color_abajo = _mezclar_hex(C.COLOR_PLACA_CARA_ABAJO, acento, 0.22)
     mascara_cara = _mascara_redondeada((W, H), caja_cara, radio_cara)
     cara = _gradiente_imagen((W, H), color_arriba, color_abajo).convert("RGBA")
     img.paste(cara, (0, 0), mascara_cara)
@@ -505,13 +508,198 @@ def _placa_tk(ancho, alto, acento=None, encendido=False, hover=False, presionado
 
 
 _cache_placas_modernas = {}
+_cache_reflejos_cristal = {}
+_cache_iconos_play = {}
+
+# Color de un pad sin etiqueta ni acento (vacío): gris lavanda apagado.
+COLOR_CRISTAL_NEUTRO = "#8c97b3"
+
+
+def geometria_cristal(ancho, alto):
+    """Medidas de la placa de cristal (diseño A1) en píxeles finales:
+    (grosor_borde, radio_exterior, caja_cara, radio_cara). Es la ÚNICA
+    fuente de estas medidas: la placa, el reflejo y la miniatura del
+    sonido (ui/soundboard._geometria_cara_moderna) las usan igual, así
+    la imagen encaja justo dentro del borde."""
+    ancho, alto = max(24, int(ancho)), max(24, int(alto))
+    lado = min(ancho, alto)
+    radio = max(4, round(lado * 0.20))
+    grosor = max(2, round(lado * 0.022))
+    caja = (1 + grosor, 1 + grosor, ancho - 1 - grosor, alto - 1 - grosor)
+    return grosor, radio, caja, max(1, radio - grosor)
+
+
+def _mascara_rect(tam, caja, radio):
+    m = Image.new("L", tam, 0)
+    ImageDraw.Draw(m).rounded_rectangle(caja, radius=radio, fill=255)
+    return m
+
+
+def _capa_color(tam, color, mascara, opacidad=1.0):
+    """Capa RGBA de un solo color cuyo alfa es la máscara (por opacidad).
+    Se compone con alpha_composite. NO se usa paste(..., máscara) sobre
+    una base transparente: eso mezcla el color con el negro de la base y
+    deja un borde oscuro alrededor de lo dibujado."""
+    capa = Image.new("RGBA", tam, _hex_a_rgb(color) + (0,))
+    capa.putalpha(mascara.point(lambda v, o=opacidad: int(v * o)))
+    return capa
+
+
+def _imagen_placa_cristal(ancho, alto, acento=None, encendido=False, hover=False,
+                          presionado=False, color_marco=None, reproduciendo=False):
+    """Placa de cristal (diseño A1) casi transparente: borde metálico fino
+    teñido con el color del pad y un cuerpo que apenas se nota (se ve el
+    panel a través). El color fuerte lo pone el reflejo diagonal, que va
+    en otra capa ENCIMA de la miniatura (ver _imagen_reflejo_cristal).
+    Sin línea de neón abajo. reproduciendo = borde y cuerpo iluminados."""
+    ancho, alto = max(24, int(ancho)), max(24, int(alto))
+    S = 4
+    W, H = ancho * S, alto * S
+    grosor, radio, _caja, _rc = geometria_cristal(ancho, alto)
+    g, r = grosor * S, radio * S
+    base = color_marco or acento or COLOR_CRISTAL_NEUTRO
+    ext = [S, S, W - S - 1, H - S - 1]
+    m_ext = _mascara_rect((W, H), ext, r)
+
+    img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    # Cuerpo: casi invisible (el pad "flota" sobre el panel), pero con un
+    # poco más de color que antes para que el tono se distinga sin tapar
+    # el fondo (sigue por debajo del límite de 40 del test).
+    a_cuerpo = 80 if reproduciendo else (26 if encendido else 16)
+    if hover:
+        a_cuerpo += 18
+    img = Image.alpha_composite(img, _capa_color((W, H), base, m_ext, a_cuerpo / 255))
+    if reproduciendo:
+        # Resplandor interior pegado al borde, con el color del pad.
+        m_int = _mascara_rect((W, H), [ext[0] + g * 2, ext[1] + g * 2,
+                                       ext[2] - g * 2, ext[3] - g * 2], max(2, r - g * 2))
+        halo = ImageChops.subtract(m_ext, m_int).filter(ImageFilter.GaussianBlur(g * 2.2))
+        halo = ImageChops.multiply(halo, m_ext)
+        img = Image.alpha_composite(
+            img, _capa_color((W, H), _mezclar_hex(base, "#ffffff", 0.08), halo, 0.85))
+    if presionado:
+        img = Image.alpha_composite(img, _capa_color((W, H), "#000000", m_ext, 0.30))
+
+    # Borde fino: antes se aclaraba 55% hacia blanco y por eso todos los
+    # pads se veían del mismo color pastel. Ahora conserve el tono del pad
+    # (apenas 16% de blanco) y es un pelín más grueso y opaco.
+    claro = _mezclar_hex(base, "#ffffff", 0.10 if reproduciendo else 0.16)
+    capa = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    ImageDraw.Draw(capa).rounded_rectangle(
+        ext, radius=r, outline=_hex_a_rgb(claro) + (255,),
+        width=int(g * (1.7 if reproduciendo else 1.3)))
+    img = Image.alpha_composite(img, capa)
+    return img.resize((ancho, alto), Image.LANCZOS)
+
+
+def _imagen_reflejo_cristal(ancho, alto, color, fuerte=True):
+    """Reflejo diagonal de vidrio en la esquina superior derecha, del color
+    del pad, que se desvanece hacia la diagonal. Es lo único con color
+    fuerte del diseño. Va ENCIMA de la miniatura (una imagen opaca de
+    sonido lo taparía si estuviera en la placa) y recortado a la cara.
+    fuerte=False (hay una miniatura debajo) lo deja más tenue para no
+    lavar la imagen."""
+    ancho, alto = max(24, int(ancho)), max(24, int(alto))
+    S = 4
+    W, H = ancho * S, alto * S
+    _g, _r, caja, radio_cara = geometria_cristal(ancho, alto)
+    cara = _mascara_rect((W, H), [caja[0] * S, caja[1] * S, caja[2] * S, caja[3] * S],
+                         radio_cara * S)
+    # Triángulo en la esquina sup. derecha armado con capas anidadas: más
+    # opaco en la esquina y más suave hacia la diagonal.
+    tri = Image.new("L", (W, H), 0)
+    d = ImageDraw.Draw(tri)
+    pasos = 28
+    # Más opaco y SIN aclarar hacia blanco: el color del pad se distingue
+    # de verdad entre secciones (antes 46/150 y 14/60, todo lavado).
+    a_min, a_max = (84, 210) if fuerte else (34, 108)
+    for k in range(pasos):
+        f = 1.0 - k / pasos
+        d.polygon([(W - f * 0.74 * W, 0), (W, 0), (W, f * 0.66 * H)],
+                  fill=int(a_min + (k / (pasos - 1)) * (a_max - a_min)))
+    tri = ImageChops.multiply(tri, cara)
+    # Color puro, sin mezclar con blanco: así el reflejo muestra el mismo
+    # tono que eligió el usuario y no se parece al de otros pads.
+    capa = _capa_color((W, H), color, tri)
+    return capa.resize((ancho, alto), Image.LANCZOS)
+
+
+def _imagen_icono_play(ancho, alto, color, encendido=True):
+    """Triángulo de play con brillo suave, centrado de verdad en la cara
+    (caja envolvente centrada, no el glifo de una fuente). Apagado y sin
+    brillo si el pad no tiene sonido."""
+    ancho, alto = max(24, int(ancho)), max(24, int(alto))
+    S = 4
+    W, H = ancho * S, alto * S
+    lado = min(W, H)
+    cx, cy = W / 2, H / 2
+    mh = lado * 0.17
+    mw = mh * 0.85
+    # El baricentro de un triángulo con dos vértices a la izquierda cae
+    # mw/3 a la izquierda del centro de la caja: con el triángulo "centra-
+    # do por caja" se ve corrido a la izquierda. Lo corregimos para que el
+    # centro VISUAL caiga justo en el centro del pad.
+    dx = mw / 3.0
+    tri = [(cx + dx - mw, cy - mh), (cx + dx - mw, cy + mh), (cx + dx + mw, cy)]
+    img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    if encendido:
+        brillo = Image.new("L", (W, H), 0)
+        ImageDraw.Draw(brillo).polygon(tri, fill=255)
+        brillo = brillo.filter(ImageFilter.GaussianBlur(lado * 0.035))
+        img = Image.alpha_composite(
+            img, _capa_color((W, H), _mezclar_hex(color, "#ffffff", 0.2), brillo, 0.9))
+        # Antes el triángulo era 82% blanco y parecía el mismo en todos los
+        # pads; ahora toma el color del pad (sólo 38% de blanco para que
+        # siga siendo visible sobre el reflejo).
+        relleno = _mezclar_hex(color, "#ffffff", 0.38)
+    else:
+        relleno = "#55637d"
+    ImageDraw.Draw(img).polygon(tri, fill=_hex_a_rgb(relleno) + (255,))
+    return img.resize((ancho, alto), Image.LANCZOS)
+
+
+def _reflejo_cristal_tk(ancho, alto, color, fuerte=True):
+    """PhotoImage cacheada del reflejo (None sin Pillow)."""
+    if not HAY_PILLOW:
+        return None
+    ancho, alto = max(24, int(ancho)), max(24, int(alto))
+    clave = (ancho, alto, color or COLOR_CRISTAL_NEUTRO, bool(fuerte))
+    foto = _cache_reflejos_cristal.get(clave)
+    if foto is not None:
+        return foto
+    try:
+        foto = ImageTk.PhotoImage(_imagen_reflejo_cristal(ancho, alto, clave[2], clave[3]))
+    except Exception:
+        return None
+    if len(_cache_reflejos_cristal) > C.LIMITE_CACHE_PLACAS:
+        _cache_reflejos_cristal.clear()
+    _cache_reflejos_cristal[clave] = foto
+    return foto
+
+
+def _icono_play_tk(ancho, alto, color, encendido=True):
+    """PhotoImage cacheada del play (None sin Pillow)."""
+    if not HAY_PILLOW:
+        return None
+    ancho, alto = max(24, int(ancho)), max(24, int(alto))
+    clave = (ancho, alto, color or COLOR_CRISTAL_NEUTRO, bool(encendido))
+    foto = _cache_iconos_play.get(clave)
+    if foto is not None:
+        return foto
+    try:
+        foto = ImageTk.PhotoImage(_imagen_icono_play(ancho, alto, clave[2], clave[3]))
+    except Exception:
+        return None
+    if len(_cache_iconos_play) > C.LIMITE_CACHE_PLACAS:
+        _cache_iconos_play.clear()
+    _cache_iconos_play[clave] = foto
+    return foto
 
 
 def _placa_moderna_tk(ancho, alto, acento=None, encendido=False, hover=False, presionado=False,
                       color_marco=None, reproduciendo=False):
-    """Pad plano estilo OBS (tema Moderna): cuadrado con esquinas apenas
-    redondeadas, relleno liso sin degradado y borde fino de acento. Misma
-    firma que _placa_tk para intercambiarlas sin tocar quien llama."""
+    """Pad del tema Moderna: placa de cristal A1 (ver _imagen_placa_cristal).
+    Misma firma que _placa_tk para intercambiarlas sin tocar quien llama."""
     if not HAY_PILLOW:
         return None
     ancho, alto = max(24, int(ancho)), max(24, int(alto))
@@ -521,37 +709,16 @@ def _placa_moderna_tk(ancho, alto, acento=None, encendido=False, hover=False, pr
     if foto is not None:
         return foto
     try:
-        S = 4
-        W, H = ancho * S, alto * S
-        lado = min(W, H)
-        radio = max(3 * S, round(lado * 0.07))
-        grosor = max(2 * S, round(lado * 0.016))
-        if reproduciendo:
-            borde = _mezclar_hex(acento or color_marco or "#2f7cf6", "#ffffff", 0.3)
-            cuerpo = _mezclar_hex("#1a1f29", acento or color_marco or "#2f7cf6", 0.30)
-        elif encendido:
-            borde = color_marco or acento or "#2f7cf6"
-            base = "#1a1f29"
-            cuerpo = _mezclar_hex(base, acento, 0.22) if acento else base
-        else:
-            borde = color_marco or "#4d5b78"
-            cuerpo = "#141a22"
-        if hover:
-            cuerpo = _mezclar_hex(cuerpo, "#ffffff", 0.08)
-        if presionado:
-            cuerpo = _mezclar_hex(cuerpo, "#000000", 0.25)
-        img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-        d = ImageDraw.Draw(img)
-        d.rounded_rectangle([S, S, W - S - 1, H - S - 1], radius=radio,
-                            fill=_hex_a_rgb(cuerpo) + (255,),
-                            outline=_hex_a_rgb(borde) + (255,), width=grosor)
-        foto = ImageTk.PhotoImage(img.resize((ancho, alto), Image.LANCZOS))
+        foto = ImageTk.PhotoImage(_imagen_placa_cristal(
+            ancho, alto, acento, encendido, hover, presionado, color_marco, reproduciendo))
     except Exception:
         return None
     if len(_cache_placas_modernas) > C.LIMITE_CACHE_PLACAS:
         _cache_placas_modernas.clear()
     _cache_placas_modernas[clave] = foto
     return foto
+
+
 # Mismo truco que el '_S' de tu otro programa: Tk dibuja un
 # create_oval tal cual, sin suavizar el borde (se nota como
 # "escalones" sobre todo en botones chicos). Acá en cambio el círculo
