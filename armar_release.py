@@ -4,7 +4,7 @@
       completos + Lua + sync_server_mini.py + start_sync.sh (PC del sonidista).
       PUEDEN SER SERVIDOR O CLIENTE: llevan todo lo necesario para correr
       el sync server en Windows (Lua + pythonw) o Linux (start_sync.sh).
-  ConsolaOBS-Programa.zip -> lo mismo SIN `assets/` ni `config/`: paquete
+  ConsolaOBS-Actualizacion.zip -> lo mismo SIN `assets/` ni `config/`: paquete
       liviano que baja el updater por defecto (nunca borra tus datos).
   ConsolaOBS-OBS.zip     -> carpeta `OBS/`: Lua + mini servidor + start_sync.sh
       + `assets/` con sonidos y musica (PC del OBS, ahi no se instala nada).
@@ -28,7 +28,7 @@ import zipfile
 
 RAIZ = os.path.dirname(os.path.abspath(__file__))
 ZIP_CONSOLA = os.path.join(RAIZ, "ConsolaOBS-Consola.zip")
-ZIP_PROGRAMA = os.path.join(RAIZ, "ConsolaOBS-Programa.zip")
+ZIP_ACTUALIZACION = os.path.join(RAIZ, "ConsolaOBS-Actualizacion.zip")
 ZIP_OBS = os.path.join(RAIZ, "ConsolaOBS-OBS.zip")
 
 TOP_CONSOLA = [
@@ -72,7 +72,7 @@ Si en algun momento queres que ESTA PC sea la del OBS (y la otra la consola),
 ya tenes todo listo: solo copiá esta carpeta a la otra maquina.
 
 Las versiones nuevas llegan solas con la actualizacion automatica
-(engranaje -> Actualizacion). Por defecto baja el paquete "solo programa":
+(engranaje -> Actualizacion). Por defecto baja el paquete "solo programa" (ConsolaOBS-Actualizacion.zip):
 no toca tus assets/ ni tu configuracion. Si queres el paquete completo
 (con todos los assets), elegilo en el cartel de actualizacion.
 
@@ -235,10 +235,20 @@ def main():
     print(f"Consola: {n} entradas -> {os.path.getsize(ZIP_CONSOLA) / 1e9:.2f} GB",
           flush=True)
 
-    # 2) Programa solo (sin assets ni config): lo baja el updater.
-    n = _armar_zip_consola(ZIP_PROGRAMA, False, version)
-    print(f"Programa: {n} entradas -> {os.path.getsize(ZIP_PROGRAMA) / 1e9:.2f} GB",
+    # 2) Actualizacion (solo programa, sin assets ni config): lo baja el updater.
+    n = _armar_zip_consola(ZIP_ACTUALIZACION, False, version)
+    print(f"Actualizacion: {n} entradas -> {os.path.getsize(ZIP_ACTUALIZACION) / 1e9:.2f} GB",
           flush=True)
+    # Copia con nombre viejo para compatibilidad con clientes antiguos
+    # (<=1.2.9 buscaban ConsolaOBS-Programa.zip). Mismo contenido.
+    zip_legacy = os.path.join(RAIZ, "ConsolaOBS-Programa.zip")
+    try:
+        if os.path.exists(zip_legacy):
+            os.remove(zip_legacy)
+        shutil.copy2(ZIP_ACTUALIZACION, zip_legacy)
+        print(f"Compat: copia legacy -> {os.path.basename(zip_legacy)}", flush=True)
+    except Exception as e:
+        print(f"AVISO: no se pudo crear copia legacy {zip_legacy}: {e}")
 
     # 3) OBS (Lua + mini servidor + start_sync.sh + audios, sin programa completo).
     try:
@@ -280,21 +290,21 @@ def main():
             if version not in f.read().decode("utf-8"):
                 errores.append("version.py del zip Consola no coincide")
 
-    with zipfile.ZipFile(ZIP_PROGRAMA) as z:
+    with zipfile.ZipFile(ZIP_ACTUALIZACION) as z:
         nombres = set(z.namelist())
         for clave in claves_consola:
             if clave.startswith("ConsolaOBS/assets/"):
                 continue
             if not any(x == clave or x.startswith(clave + "/") for x in nombres):
-                errores.append(f"Programa sin {clave}")
+                errores.append(f"Actualizacion sin {clave}")
         for clave in claves_sync:
             if not any(x == clave for x in nombres):
-                errores.append(f"Programa sin {clave}")
+                errores.append(f"Actualizacion sin {clave}")
         if any(x.startswith("ConsolaOBS/assets/") for x in nombres):
-            errores.append("Programa NO debe traer assets/")
+            errores.append("Actualizacion NO debe traer assets/")
         with z.open("ConsolaOBS/consola_obs/update/version.py") as f:
             if version not in f.read().decode("utf-8"):
-                errores.append("version.py del zip Programa no coincide")
+                errores.append("version.py del zip Actualizacion no coincide")
 
     with zipfile.ZipFile(ZIP_OBS) as z:
         nombres = set(z.namelist())

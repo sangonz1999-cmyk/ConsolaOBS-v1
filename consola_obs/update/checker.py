@@ -27,7 +27,9 @@ from consola_obs.update import version as mod_version
 REPO = "sangonz1999-cmyk/ConsolaOBS-v1"
 URL_LATEST = f"https://api.github.com/repos/{REPO}/releases/latest"
 NOMBRE_ASSET_CONSOLA = "ConsolaOBS-Consola.zip"     # completo (con assets)
-NOMBRE_ASSET_PROGRAMA = "ConsolaOBS-Programa.zip"   # solo programa
+# Nombre nuevo (claro) + compat con releases viejas que usaban "Programa".
+NOMBRE_ASSET_UPDATE = "ConsolaOBS-Actualizacion.zip"   # solo programa (lo usa el updater)
+NOMBRE_ASSET_PROGRAMA = "ConsolaOBS-Programa.zip"      # compat (nombre anterior)
 TIMEOUT_API_SEG = 15
 CHUNK = 1024 * 256
 # Espacio libre necesario = ZIP + lo descomprimido en temporal + margen.
@@ -103,11 +105,13 @@ def _parse_release(datos):
         version = tag.lstrip("vV")
         if not _tupla(version):
             raise ErrorUpdate(f"Tag inválido en GitHub: {tag!r}")
-        url_prog, tam_prog = _asset(datos, NOMBRE_ASSET_PROGRAMA)
+        url_prog, tam_prog = _asset(datos, NOMBRE_ASSET_UPDATE)
+        if not url_prog:
+            url_prog, tam_prog = _asset(datos, NOMBRE_ASSET_PROGRAMA)  # compat
         url_full, tam_full = _asset(datos, NOMBRE_ASSET_CONSOLA)
         if not url_prog and not url_full:
             raise ErrorUpdate(
-                f"La release {tag} no trae {NOMBRE_ASSET_PROGRAMA} ni {NOMBRE_ASSET_CONSOLA}.")
+                f"La release {tag} no trae {NOMBRE_ASSET_UPDATE} ni {NOMBRE_ASSET_CONSOLA}.")
         if url_prog:
             zip_url, tamano, completo = url_prog, tam_prog, False
         else:
